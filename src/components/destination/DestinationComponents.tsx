@@ -154,13 +154,13 @@ export const MapExplorer = memo(function MapExplorer({
   }));
 
   return (
-    <div className="space-y-10 mt-24 mb-24 scroll-mt-32" id="map-explorer">
+    <div className="space-y-10 mt-20 mb-20">
       <div className="flex flex-col lg:flex-row items-center justify-between gap-8">
         <div className="space-y-3 max-w-2xl text-center lg:text-left">
           <div className="inline-flex items-center gap-2 px-4 py-1.5 bg-primary/10 text-primary rounded-full text-[10px] font-black uppercase tracking-[0.2em] animate-fade-in border border-primary/20 mx-auto lg:mx-0">
             <MapIcon className="w-4 h-4" /> Destination Discovery
           </div>
-          <h3 className="text-4xl md:text-6xl font-black font-headline uppercase leading-none tracking-tighter">
+          <h3 className="text-4xl md:text-6xl font-black font-headline uppercase leading-[0.92] tracking-tighter">
             Navigate <span className="text-primary">{destination}</span> Like a Local
           </h3>
           <p className="text-muted-foreground font-medium text-lg">
@@ -387,15 +387,15 @@ export const PopularPlaces = memo(function PopularPlaces({
   if (attractionsOnly.length === 0) return null;
 
   return (
-    <div className="space-y-12 mt-32 mb-32 scroll-mt-32" id="popular-places">
+    <div className="space-y-10 mt-20 mb-20">
       {/* Section Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-10">
         <div className="max-w-2xl space-y-4">
           <div className="inline-flex items-center gap-2 px-4 py-2 bg-primary/10 border border-primary/20 text-primary rounded-full text-[10px] font-black uppercase tracking-[0.2em]">
             <Compass className="w-4 h-4" /> Destination Highlights
           </div>
-          <h3 className="text-5xl md:text-7xl font-black font-headline uppercase leading-[0.85] tracking-tighter">
-            Uncover <span className="text-primary">Hidden</span> Gems in {destination}
+          <h3 className="text-4xl md:text-6xl font-black font-headline uppercase leading-[0.92] tracking-tighter">
+            Explore <span className="text-primary">Iconic</span> Attractions in {destination}
           </h3>
           <p className="text-lg md:text-xl text-muted-foreground font-medium leading-relaxed">
             From legendary landmarks to secretive local favorites, explore the most immersive experiences {destination} has to offer.
@@ -648,14 +648,14 @@ export function AdventureActivities({
   });
 
   return (
-    <div className="space-y-12 mt-32 relative">
+    <div className="space-y-10 mt-20 relative scroll-mt-28">
       {/* Header & Controls */}
       <div className="flex flex-col lg:flex-row justify-between items-end gap-10">
         <div className="space-y-4 max-w-2xl text-center lg:text-left">
           <div className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-500/10 text-indigo-600 rounded-full text-[10px] font-black uppercase tracking-[0.2em] border border-indigo-500/20 mx-auto lg:mx-0">
             <Zap className="w-4 h-4" /> Adventure & Experiences
           </div>
-          <h3 className="text-5xl md:text-7xl font-black font-headline uppercase tracking-tighter leading-[0.85]">
+          <h3 className="text-4xl md:text-6xl font-black font-headline uppercase tracking-tighter leading-[0.92]">
             Unforgettable <span className="text-primary">Journeys</span>
           </h3>
           <p className="text-muted-foreground font-medium text-lg leading-relaxed">
@@ -816,7 +816,12 @@ const StayCard = memo(({
         <div className="flex items-center justify-between pt-4 border-t border-border/50">
           <div>
              <span className="text-[8px] font-black text-muted-foreground uppercase tracking-widest">Starts from</span>
-             <p className="text-lg font-black text-foreground leading-none mt-1">{hotel.priceRange || hotel.price || 'On Request'}</p>
+             <p className="text-lg font-black text-foreground leading-none mt-1">
+               {(hotel.priceRange || hotel.price || 'On Request')
+                 .replace(/[?₱]/g, '₹')
+                 .replace(/^₹*1(?=\d{3,})/, '₹')
+                 .replace(/₹+/g, '₹')}
+             </p>
           </div>
           <button 
             onClick={(e) => {
@@ -857,14 +862,14 @@ export function StayRecommendations({
   });
 
   return (
-    <div className="space-y-12 mt-32 relative">
+    <div className="space-y-10 mt-20 relative scroll-mt-28">
       {/* Header & Controls */}
       <div className="flex flex-col lg:flex-row justify-between items-end gap-10">
         <div className="space-y-4 max-w-2xl text-center lg:text-left">
           <div className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-500/10 text-emerald-600 rounded-full text-[10px] font-black uppercase tracking-[0.2em] border border-emerald-500/20 mx-auto lg:mx-0">
             <Hotel className="w-4 h-4" /> Luxury Retreats & Stays
           </div>
-          <h3 className="text-5xl md:text-7xl font-black font-headline uppercase tracking-tighter leading-[0.85]">
+          <h3 className="text-4xl md:text-6xl font-black font-headline uppercase tracking-tighter leading-[0.92]">
             Find Your <span className="text-emerald-500">Sanctuary</span>
           </h3>
           <p className="text-muted-foreground font-medium text-lg leading-relaxed">
@@ -943,12 +948,12 @@ export function ItinerarySection({
   };
 
   return (
-    <div className="space-y-12 mt-32 relative scroll-mt-32">
+    <div className="space-y-10 mt-20 relative scroll-mt-28">
       <div className="flex flex-col items-center text-center space-y-4 mb-16">
         <div className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-500/10 text-indigo-500 rounded-full text-[10px] font-black uppercase tracking-[0.2em] border border-indigo-500/20">
           <Calendar className="w-4 h-4" /> Smart AI Planner
         </div>
-        <h3 className="text-4xl md:text-7xl font-black font-headline uppercase tracking-tighter leading-[0.85]">
+        <h3 className="text-4xl md:text-6xl font-black font-headline uppercase tracking-tighter leading-[0.92]">
           Your <span className="text-primary">Optimized</span> Journey
         </h3>
         <p className="text-muted-foreground max-w-2xl font-medium text-lg leading-relaxed">
@@ -1068,13 +1073,13 @@ export function RentalsSection({ rentals, onViewDetails }: { rentals: any[]; onV
   const filteredRentals = filter === 'All' ? rentals : rentals.filter(r => r.type === filter);
 
   return (
-    <div className="space-y-12 mt-32 relative scroll-mt-32">
+    <div className="space-y-10 mt-20 relative scroll-mt-28">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-10">
         <div className="space-y-4 max-w-2xl">
           <div className="inline-flex items-center gap-2 px-4 py-2 bg-primary/10 text-primary rounded-full text-[10px] font-black uppercase tracking-[0.2em] border border-primary/20">
             <Zap className="w-4 h-4" /> Mobility & Execution
           </div>
-          <h3 className="text-4xl md:text-7xl font-black font-headline uppercase tracking-tighter leading-[0.85]">
+          <h3 className="text-4xl md:text-6xl font-black font-headline uppercase tracking-tighter leading-[0.92]">
             Rentals & <span className="text-primary">Transport</span>
           </h3>
           <p className="text-muted-foreground font-medium text-lg leading-relaxed">
@@ -1240,7 +1245,7 @@ export function BeyondTheHorizon({
   };
 
   return (
-    <div className="space-y-32 mt-32 relative scroll-mt-32" id="beyond">
+    <div className="space-y-20 mt-20 relative">
       {/* Nearby Destinations */}
       {nearby && nearby.length > 0 && (
         <div className="space-y-12">
@@ -1249,7 +1254,7 @@ export function BeyondTheHorizon({
               <div className="inline-flex items-center gap-2 px-4 py-2 bg-primary/10 text-primary rounded-full text-[10px] font-black uppercase tracking-[0.2em] border border-primary/20">
                 <MapPin className="w-4 h-4" /> Road Trip Worthy
               </div>
-              <h3 className="text-4xl md:text-7xl font-black font-headline uppercase tracking-tighter leading-[0.85]">
+              <h3 className="text-4xl md:text-6xl font-black font-headline uppercase tracking-tighter leading-[0.92]">
                 Nearby <span className="text-primary">Explorations</span>
               </h3>
               <p className="text-muted-foreground font-medium text-lg leading-relaxed">
@@ -1274,7 +1279,7 @@ export function BeyondTheHorizon({
               <div className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-500/10 text-indigo-500 rounded-full text-[10px] font-black uppercase tracking-[0.2em] border border-indigo-500/20">
                 <Compass className="w-4 h-4" /> Intelligent Matches
               </div>
-              <h3 className="text-4xl md:text-7xl font-black font-headline uppercase tracking-tighter leading-[0.85]">
+              <h3 className="text-4xl md:text-6xl font-black font-headline uppercase tracking-tighter leading-[0.92]">
                 Similar <span className="text-primary">Vibes</span>
               </h3>
               <p className="text-muted-foreground font-medium text-lg leading-relaxed">
@@ -1326,13 +1331,13 @@ export function TravelPreparation({
   const progress = totalItems > 0 ? (checkedCount / totalItems) * 100 : 0;
 
   return (
-    <div className="space-y-24 mt-32 relative scroll-mt-32" id="preparation">
+    <div className="space-y-20 mt-20 relative">
       {/* Header */}
       <div className="flex flex-col items-center text-center space-y-4 mb-16">
         <div className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-500/10 text-emerald-500 rounded-full text-[10px] font-black uppercase tracking-[0.2em] border border-emerald-500/20">
           <ShieldCheck className="w-4 h-4" /> Destination Mastery
         </div>
-        <h3 className="text-4xl md:text-7xl font-black font-headline uppercase tracking-tighter leading-[0.85]">
+        <h3 className="text-4xl md:text-6xl font-black font-headline uppercase tracking-tighter leading-[0.92]">
           Ready for <span className="text-primary">Execution</span>
         </h3>
         <p className="text-muted-foreground max-w-2xl font-medium text-lg leading-relaxed">

@@ -8,6 +8,7 @@ import { WeatherService } from './weather.service';
 import { ImageService } from './image.service';
 import { MapService } from './map.service';
 import { format } from 'date-fns';
+import { safeImageResolver } from '@/lib/imageUtils';
 
 const DestinationRecommendationSchema = z.object({
   name: z.string(),
@@ -272,19 +273,43 @@ async function enrichWithImages(raw: RawGuide): Promise<DestinationGuideData> {
     return fallbackUrl;
   };
 
-  const places = raw.popularPlaces.map(p => ({
-    ...p,
-    image: popImage(landmarkImages, heroImage)
+  // Place-specific image resolution for authentic visual representation
+  const places = await Promise.all(raw.popularPlaces.map(async (p) => {
+    const query = p.imageQuery || `${p.name} ${dest}`;
+    const specificImg = await ImageService.fetchPremiumImage(query, {
+      fallbackQuery: `${dest} ${p.category || 'landmark'}`,
+      cacheKey: `${dest}:${p.name}`
+    }).catch(() => null);
+    return {
+      ...p,
+      image: specificImg || popImage(landmarkImages, heroImage)
+    };
   }));
 
-  const activities = raw.activities.map(a => ({
-    ...a,
-    image: popImage(activityImages, heroImage)
+  // Activity-specific image resolution
+  const activities = await Promise.all(raw.activities.map(async (a) => {
+    const query = a.imageQuery || `${a.name} ${dest}`;
+    const specificImg = await ImageService.fetchPremiumImage(query, {
+      fallbackQuery: `${dest} adventure`,
+      cacheKey: `${dest}:${a.name}`
+    }).catch(() => null);
+    return {
+      ...a,
+      image: specificImg || popImage(activityImages, heroImage)
+    };
   }));
 
-  const hotels = raw.hotels.map(h => ({
-    ...h,
-    image: popImage(hotelImages, heroImage)
+  // Hotel-specific image resolution
+  const hotels = await Promise.all(raw.hotels.map(async (h) => {
+    const query = h.imageQuery || `${h.name} ${dest}`;
+    const specificImg = await ImageService.fetchPremiumImage(query, {
+      fallbackQuery: `${dest} resort hotel`,
+      cacheKey: `${dest}:${h.name}`
+    }).catch(() => null);
+    return {
+      ...h,
+      image: specificImg || popImage(hotelImages, heroImage)
+    };
   }));
 
   const rentals = (raw.rentals || []).map(r => ({
@@ -328,7 +353,7 @@ export class DestinationService {
       const cached = await cacheService.get<DestinationGuideData>(redisKey);
       if (cached && ((cached.popularPlaces && cached.popularPlaces.length > 0) || (cached.activities && cached.activities.length > 0))) {
         console.log('⚡ Redis Cache hit for guide:', destination);
-        return cached;
+        return this.filterGenericContent(cached);
       }
     } catch (e) {
       console.warn('⚠️ Redis read error:', e);
@@ -342,8 +367,9 @@ export class DestinationService {
         const data = mongoCached.guideData as DestinationGuideData;
         if ((data.popularPlaces && data.popularPlaces.length > 0) || (data.activities && data.activities.length > 0)) {
           console.log('💾 MongoDB Cache hit for guide:', destination);
-          cacheService.set(redisKey, data, 30 * 60).catch(err => console.error("Redis write failed:", err));
-          return data;
+          const sanitized = this.filterGenericContent(data);
+          cacheService.set(redisKey, sanitized, 30 * 60).catch(err => console.error("Redis write failed:", err));
+          return sanitized;
         }
         console.log('⚠️ Ignoring empty cached guide for:', destination);
       }
@@ -577,12 +603,44 @@ REQUIREMENTS:
       return lower === `${destLower} hotel` || lower === 'hotel' || lower === 'stay';
     };
 
+    const sanitizePrice = (priceStr?: string) => {
+      if (!priceStr) return 'On Request';
+      return priceStr
+        .replace(/[?₱]/g, '₹')
+        .replace(/^₹*1(?=\d{3,})/, '₹')
+        .replace(/₹+/g, '₹')
+        .trim();
+    };
+
     return {
       ...guide,
-      popularPlaces: guide.popularPlaces.filter(p => !isGeneric(p.name)),
-      activities: guide.activities.filter(a => !isGeneric(a.name)),
-      hotels: guide.hotels.filter(h => !isGenericHotel(h.name)),
-      rentals: guide.rentals.filter(r => r.name && r.name.length > 3),
+      popularPlaces: (guide.popularPlaces || [])
+        .filter(p => !isGeneric(p.name))
+        .map(p => ({
+          ...p,
+          image: safeImageResolver(p.image, `${p.name} ${guide.destination}`)
+        })),
+      activities: (guide.activities || [])
+        .filter(a => !isGeneric(a.name))
+        .map(a => ({
+          ...a,
+          price: a.price ? sanitizePrice(a.price) : a.price,
+          image: safeImageResolver(a.image, `${a.name} ${guide.destination}`)
+        })),
+      hotels: (guide.hotels || [])
+        .filter(h => !isGenericHotel(h.name))
+        .map(h => ({
+          ...h,
+          priceRange: sanitizePrice(h.priceRange),
+          image: safeImageResolver(h.image, `${h.name} ${guide.destination}`)
+        })),
+      rentals: (guide.rentals || [])
+        .filter(r => r.name && r.name.length > 3)
+        .map(r => ({
+          ...r,
+          cost: sanitizePrice(r.cost),
+          image: safeImageResolver(r.image, `${r.name} ${guide.destination}`)
+        })),
     };
   }
 

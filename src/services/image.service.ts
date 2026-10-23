@@ -32,6 +32,14 @@ if (cloudName && apiKey && apiSecret) {
 // Curated Fallbacks (Emergency: zero API keys)
 // ─────────────────────────────────────────────────────────────────────────────
 const CURATED_FALLBACKS: Record<string, string[]> = {
+  'palampur': [
+    'https://images.unsplash.com/photo-1595949279699-da315125c16b?auto=format&fit=crop&q=80&w=800', // Palampur tea gardens
+    'https://images.unsplash.com/photo-1597074866923-dc0589150358?auto=format&fit=crop&q=80&w=800', // Baijnath ancient stone temple
+    'https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&q=80&w=800', // Andretta pottery & arts
+    'https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?auto=format&fit=crop&q=80&w=800', // Dhauladhar mountain valley
+    'https://images.unsplash.com/photo-1508873535684-277a3cbcc4e8?auto=format&fit=crop&q=80&w=800', // Bir Billing paragliding
+    'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&q=80&w=800', // Mountain resort & stays
+  ],
   'manali': [
     'https://images.unsplash.com/photo-1591266128243-e4a67f6002c1?auto=format&fit=crop&q=80&w=800',
     'https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?auto=format&fit=crop&q=80&w=800',
@@ -68,13 +76,46 @@ const CURATED_FALLBACKS: Record<string, string[]> = {
   ],
 };
 
+const CATEGORY_FALLBACKS: Record<string, string[]> = {
+  tea: [
+    "https://images.unsplash.com/photo-1595949279699-da315125c16b?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1563822249548-9a72b6353cd1?auto=format&fit=crop&q=80&w=800"
+  ],
+  temple: [
+    "https://images.unsplash.com/photo-1597074866923-dc0589150358?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1561361513-2d000a50f0dc?auto=format&fit=crop&q=80&w=800"
+  ],
+  pottery: [
+    "https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1578749556568-bc2c40e68b61?auto=format&fit=crop&q=80&w=800"
+  ],
+  hotel: [
+    "https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1520250497591-112f2f40a3f4?auto=format&fit=crop&q=80&w=800"
+  ],
+  adventure: [
+    "https://images.unsplash.com/photo-1508873535684-277a3cbcc4e8?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&q=80&w=800"
+  ],
+  food: [
+    "https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&q=80&w=800"
+  ],
+  vehicle: [
+    "https://images.unsplash.com/photo-1549317661-bd32c8ce0db2?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1503376780353-7e6692767b70?auto=format&fit=crop&q=80&w=800",
+    "https://images.unsplash.com/photo-1558981403-c5f9899a28bc?auto=format&fit=crop&q=80&w=800"
+  ]
+};
+
 const GENERAL_FALLBACKS = [
-  "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=800&auto=format&fit=crop",
-  "https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?q=80&w=800&auto=format&fit=crop",
-  "https://images.unsplash.com/photo-1503220317375-aaad61436b1b?q=80&w=800&auto=format&fit=crop",
-  "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?q=80&w=800&auto=format&fit=crop",
-  "https://images.unsplash.com/photo-1499856871958-5b9627545d1a?q=80&w=800&auto=format&fit=crop",
-  "https://images.unsplash.com/photo-1501504905252-473c47e087f8?q=80&w=800&auto=format&fit=crop",
+  "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=800&auto=format&fit=crop", // Alpine peaks
+  "https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?q=80&w=800&auto=format&fit=crop", // Mountain lake
+  "https://images.unsplash.com/photo-1503220317375-aaad61436b1b?q=80&w=800&auto=format&fit=crop", // Scenic mountain hiker
+  "https://images.unsplash.com/photo-1566073771259-6a8506099945?q=80&w=800&auto=format&fit=crop", // Mountain luxury stay
+  "https://images.unsplash.com/photo-1595949279699-da315125c16b?q=80&w=800&auto=format&fit=crop", // Green hill estate
+  "https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?q=80&w=800&auto=format&fit=crop", // Himalayan valley
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -336,15 +377,17 @@ export class ImageService {
       urls = [...urls, ...pexelsUrls];
     }
 
-    // If we still have nothing, use curated fallbacks
+    // If we still have nothing, use curated fallbacks without repetition
     if (urls.length === 0) {
-      const fb = this.getCuratedFallback(query);
-      urls = Array(count).fill(this.optimizeImageUrl(fb));
+      urls = this.getDiverseCuratedFallbacks(query, count).map(fb => this.optimizeImageUrl(fb));
     }
 
-    // Pad to requested count if needed
-    while (urls.length < count && urls.length > 0) {
-      urls.push(urls[urls.length % urls.length === 0 ? 0 : urls.length - 1]);
+    // Pad to requested count if needed with varied images
+    const fallbackPool = this.getDiverseCuratedFallbacks(query, count);
+    let poolIdx = 0;
+    while (urls.length < count) {
+      urls.push(this.optimizeImageUrl(fallbackPool[poolIdx % fallbackPool.length]));
+      poolIdx++;
     }
 
     // Cache for 30 days
@@ -353,6 +396,41 @@ export class ImageService {
     }
 
     return urls;
+  }
+
+  /**
+   * Generates a diverse list of distinct curated fallback URLs for a query.
+   */
+  static getDiverseCuratedFallbacks(query: string, count = 10): string[] {
+    const q = query.toLowerCase();
+    const pool: string[] = [];
+
+    // 1. Check category fallbacks
+    for (const [cat, images] of Object.entries(CATEGORY_FALLBACKS)) {
+      if (q.includes(cat)) {
+        pool.push(...images);
+      }
+    }
+
+    // 2. Check destination fallbacks
+    for (const [dest, images] of Object.entries(CURATED_FALLBACKS)) {
+      if (q.includes(dest)) {
+        pool.push(...images);
+      }
+    }
+
+    // 3. Add general fallbacks
+    pool.push(...GENERAL_FALLBACKS);
+
+    // Deduplicate
+    const unique = Array.from(new Set(pool));
+    
+    // Rotate and pick count items
+    const result: string[] = [];
+    for (let i = 0; i < count; i++) {
+      result.push(unique[i % unique.length]);
+    }
+    return result;
   }
 
   /**
@@ -378,15 +456,25 @@ export class ImageService {
 
   /**
    * Returns a curated fallback URL for emergency use.
-   * Matches against destination keywords, falls back to generic travel photos.
+   * Checks category first, then destination keywords, then general travel photos.
    */
   static getCuratedFallback(query: string): string {
     const q = query.toLowerCase();
+
+    // Check category matches
+    for (const [cat, images] of Object.entries(CATEGORY_FALLBACKS)) {
+      if (q.includes(cat)) {
+        return images[Math.floor(Math.random() * images.length)];
+      }
+    }
+
+    // Check destination matches
     for (const [dest, images] of Object.entries(CURATED_FALLBACKS)) {
       if (q.includes(dest)) {
         return images[Math.floor(Math.random() * images.length)];
       }
     }
+
     return GENERAL_FALLBACKS[Math.floor(Math.random() * GENERAL_FALLBACKS.length)];
   }
 }

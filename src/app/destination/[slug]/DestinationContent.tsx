@@ -154,7 +154,7 @@ function GallerySection({
   }, [gallery, activeCategory]);
 
   return (
-    <div id="gallery" className="mt-20 mb-16 scroll-mt-24">
+    <div className="mt-12 mb-16">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-8">
         <div className="space-y-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 bg-primary/10 text-primary rounded-full text-[10px] font-black uppercase tracking-widest border border-primary/20">
@@ -414,19 +414,21 @@ export default function DestinationContent({
       {/* 3. Sticky Navigation Bar */}
       <StickyNav />
 
-      <div className="w-full max-w-7xl mx-auto px-4">
+      <div className="w-full max-w-7xl mx-auto px-4 pt-4">
 
         {/* 4. Photo Gallery with Masonry & Filters */}
-        <ErrorBoundary sectionName="Gallery">
-          <SectionLoader loading={galleryLoading} skeleton={<GallerySkeleton />}>
-            <GallerySection gallery={gallery?.gallery || []} destination={destination} />
-          </SectionLoader>
-        </ErrorBoundary>
+        <div id="gallery" className="scroll-mt-28">
+          <ErrorBoundary sectionName="Gallery">
+            <SectionLoader loading={galleryLoading} skeleton={<GallerySkeleton />}>
+              <GallerySection gallery={gallery?.gallery || []} destination={destination} />
+            </SectionLoader>
+          </ErrorBoundary>
+        </div>
 
         {/* 5. Popular Places */}
         <ErrorBoundary sectionName="Popular Places">
           <SectionLoader loading={loading} skeleton={<PlacesCarouselSkeleton />}>
-            <div id="popular-places" className="scroll-mt-24">
+            <div id="popular-places" className="scroll-mt-28">
               {explorerPoints.length > 0 && (
                 <PopularPlaces
                   places={explorerPoints}
@@ -457,7 +459,7 @@ export default function DestinationContent({
         {/* 7. Activities / Experiences */}
         <ErrorBoundary sectionName="Activities">
           <SectionLoader loading={loading} skeleton={<ActivitiesSkeleton />}>
-            <div id="activities" className="scroll-mt-24">
+            <div id="activities" className="scroll-mt-28">
               {!loading && effectiveActivities.length > 0 && (
                 <AdventureActivities
                   activities={effectiveActivities}
@@ -472,7 +474,7 @@ export default function DestinationContent({
         {/* 8. Stays / Hotels */}
         <ErrorBoundary sectionName="Hotels">
           <SectionLoader loading={loading} skeleton={<HotelsSkeleton />}>
-            <div id="stays" className="scroll-mt-24">
+            <div id="stays" className="scroll-mt-28">
               {guide?.hotels && guide.hotels.length > 0 && (
                 <StayRecommendations
                   hotels={guide.hotels}
@@ -506,22 +508,24 @@ export default function DestinationContent({
         )}
 
         {/* 9. Interactive Smart Map */}
-        <ErrorBoundary sectionName="Map Explorer">
-          <SectionLoader loading={loading} skeleton={<MapExplorerSkeleton />}>
-            {isPremium && explorerPoints.length > 0 && (
-              <MapExplorer
-                points={explorerPoints}
-                destination={destination}
-                activeIndex={activeExplorerIndex}
-                onIndexChange={setActiveExplorerIndex}
-              />
-            )}
-          </SectionLoader>
-        </ErrorBoundary>
+        <div id="map-explorer" className="scroll-mt-28">
+          <ErrorBoundary sectionName="Map Explorer">
+            <SectionLoader loading={loading} skeleton={<MapExplorerSkeleton />}>
+              {isPremium && explorerPoints.length > 0 && (
+                <MapExplorer
+                  points={explorerPoints}
+                  destination={destination}
+                  activeIndex={activeExplorerIndex}
+                  onIndexChange={setActiveExplorerIndex}
+                />
+              )}
+            </SectionLoader>
+          </ErrorBoundary>
+        </div>
 
         {/* 10. Rentals */}
         <ErrorBoundary sectionName="Rentals">
-          <div id="rentals" className="scroll-mt-24">
+          <div id="rentals" className="scroll-mt-28">
             {!loading && effectiveRentals.length > 0 && (
               <RentalsSection
                 rentals={effectiveRentals}
@@ -533,7 +537,7 @@ export default function DestinationContent({
 
         {/* 11. Dynamic Weather Widget */}
         <ErrorBoundary sectionName="Weather">
-          <div id="weather" className="scroll-mt-24">
+          <div id="weather" className="scroll-mt-28">
             <WeatherCard destination={destination} />
           </div>
         </ErrorBoundary>
@@ -546,7 +550,7 @@ export default function DestinationContent({
         {/* 12. Itinerary */}
         <ErrorBoundary sectionName="Itinerary">
           <SectionLoader loading={loading} skeleton={<ItinerarySkeleton />}>
-            <div id="itinerary" className="scroll-mt-24">
+            <div id="itinerary" className="scroll-mt-28">
               {guide?.itinerary && guide.itinerary.length > 0 && (
                 <ItinerarySection
                   itinerary={guide.itinerary}
@@ -559,20 +563,22 @@ export default function DestinationContent({
         </ErrorBoundary>
 
         {/* Nearby & Similar */}
-        <ErrorBoundary sectionName="Nearby Destinations">
-          {!loading && (guide?.nearbyDestinations || guide?.similarDestinations) && (
-            <BeyondTheHorizon
-              nearby={guide?.nearbyDestinations || []}
-              similar={guide?.similarDestinations || []}
-              destination={destination}
-            />
-          )}
-        </ErrorBoundary>
+        <div id="beyond" className="scroll-mt-28">
+          <ErrorBoundary sectionName="Nearby Destinations">
+            {!loading && (guide?.nearbyDestinations || guide?.similarDestinations) && (
+              <BeyondTheHorizon
+                nearby={guide?.nearbyDestinations || []}
+                similar={guide?.similarDestinations || []}
+                destination={destination}
+              />
+            )}
+          </ErrorBoundary>
+        </div>
 
         {/* 13. Travel Preparation & Emergency */}
         <ErrorBoundary sectionName="Travel Preparation">
           <SectionLoader loading={loading} skeleton={<PreparationSkeleton />}>
-            <div id="preparation" className="scroll-mt-24">
+            <div id="preparation" className="scroll-mt-28">
               <div id="emergency">
                 {(guide?.travelTips || guide?.packingGuide) && (
                   <TravelPreparation

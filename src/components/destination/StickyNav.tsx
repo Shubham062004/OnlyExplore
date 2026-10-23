@@ -28,6 +28,7 @@ const ALL_NAV_SECTIONS: NavSection[] = [
   { id: "weather", label: "Weather", icon: Sun },
   { id: "social-pulse", label: "Trending", icon: TrendingUp },
   { id: "itinerary", label: "Itinerary", icon: CalendarDays },
+  { id: "beyond", label: "Nearby", icon: Compass },
   { id: "preparation", label: "Packing Guide", icon: ShieldCheck },
   { id: "emergency", label: "Emergency", icon: ShieldAlert },
 ];

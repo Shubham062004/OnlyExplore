@@ -14,7 +14,7 @@
  * fire emoji for trending, rounded cards.
  */
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { TrendingUp, AlertCircle, RefreshCw, ChevronLeft, ChevronRight } from "lucide-react";
 import { SocialContentCard } from "./SocialContentCard";
 import { SocialPulseSkeleton } from "./SocialPulseSkeleton";
@@ -126,7 +126,17 @@ export function SocialPulse({ destination }: SocialPulseProps) {
   }
 
   // ── Success State ───────────────────────────────────────────────────────
-  const items = data.items;
+  const items = useMemo<NormalizedSocialContent[]>(() => {
+    if (!data?.items) return [];
+    const seen = new Set<string>();
+    return (data.items as NormalizedSocialContent[]).filter((item: NormalizedSocialContent) => {
+      const key = (item.id || item.contentUrl || item.title || '').trim().toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [data?.items]);
+
   const canScrollLeft = scrollPosition > 0;
   const canScrollRight =
     scrollContainerRef.current

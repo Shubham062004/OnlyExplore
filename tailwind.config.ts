@@ -10,8 +10,8 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        body: ['PT Sans', 'sans-serif'],
-        headline: ['PT Sans', 'sans-serif'],
+        body: ['Plus Jakarta Sans', 'Inter', 'sans-serif'],
+        headline: ['Plus Jakarta Sans', 'Inter', 'sans-serif'],
         code: ['monospace'],
       },
       colors: {
