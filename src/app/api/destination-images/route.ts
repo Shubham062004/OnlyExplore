@@ -1,157 +1,115 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { connectDB } from '@/lib/mongodb';
-import DestinationImages from '@/models/DestinationImages';
-import { ImageService } from '@/services/image.service';
-import { cacheService } from '@/services/cache.service';
-
-const FALLBACK_HERO =
-  'https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=1600&auto=format&fit=crop';
-
-const CATEGORIES = [
-  { category: 'Nature', label: 'Pristine Nature', modifier: 'nature wilderness landscape' },
-  { category: 'Mountains', label: 'Alpine Peaks', modifier: 'mountains peaks snow cliffs' },
-  { category: 'Rivers', label: 'Rivers & Waterfalls', modifier: 'river waterfall stream lake' },
-  { category: 'Culture', label: 'Heritage & Culture', modifier: 'culture temple architecture tradition' },
-  { category: 'Food', label: 'Local Food & Cafes', modifier: 'food restaurant cafe local dish' },
-  { category: 'Adventure', label: 'Thrill & Adventure', modifier: 'adventure trekking sports action' },
-  { category: 'Hotels', label: 'Luxury Stays & Resorts', modifier: 'resort hotel boutique stay' },
-  { category: 'Attractions', label: 'Iconic Landmarks', modifier: 'landmark tourism spot view' },
-];
+import { NextRequest, NextResponse } from "next/server";
+import { connectDB } from "@/lib/mongodb";
+import DestinationImages from "@/models/DestinationImages";
+import { ImageService } from "@/services/image.service";
+import { cacheService } from "@/services/cache.service";
+import { resolveDestinationIdentity } from "@/lib/destinationResolver";
+import { isBadOrUnverifiedImageUrl } from "@/lib/imageUtils";
+import { extractCleanDestinationName } from "@/lib/destinationRegistry";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const destination = searchParams.get('destination');
+  const rawDest = searchParams.get("destination")?.trim();
 
-  if (!destination) {
-    return NextResponse.json({ error: 'destination param required' }, { status: 400 });
+  if (!rawDest) {
+    return NextResponse.json({ error: "destination param required" }, { status: 400 });
   }
 
-  const key = destination.toLowerCase().trim();
-  const redisKey = `destinationimages:${key}`;
-
   try {
-    // 1. Check Redis Cache
-    const cachedData = await cacheService.get<any>(redisKey);
-    if (cachedData) {
-      return NextResponse.json(cachedData);
+    const cleanName = extractCleanDestinationName(rawDest) || rawDest;
+    const resolved = await resolveDestinationIdentity(cleanName);
+
+    if (!resolved) {
+      return NextResponse.json(
+        { error: `Unknown destination "${rawDest}"`, unavailable: true },
+        { status: 404 }
+      );
     }
 
-    await connectDB();
+    const redisKey = `v2:api:destimages:${resolved.slug}`;
+    const cachedData = await cacheService.get<any>(redisKey);
+    if (
+      cachedData &&
+      !cachedData.unavailable &&
+      cachedData.heroImage &&
+      !isBadOrUnverifiedImageUrl(cachedData.heroImage, resolved.name)
+    ) {
+      return NextResponse.json({ ...cachedData, fromCache: true });
+    }
 
-    // 2. Check MongoDB Cache
-    const existing = await DestinationImages.findOne({ destination: key }).lean();
-    if (existing) {
+    // Check MongoDB ONLY for v2 validated records free of poisoned URLs
+    await connectDB();
+    const existing = await DestinationImages.findOne({
+      $or: [{ slug: resolved.slug }, { destination: resolved.slug }],
+      cacheVersion: 2,
+    }).lean();
+
+    if (
+      existing &&
+      (existing as any).heroImage &&
+      !isBadOrUnverifiedImageUrl((existing as any).heroImage, resolved.name)
+    ) {
       const lastFetched = (existing as any).lastFetched || new Date(0);
       const cacheAgeMs = Date.now() - new Date(lastFetched).getTime();
-      const fifteenMinutesMs = 15 * 60 * 1000;
+      const maxAgeMs = 7 * 24 * 60 * 60 * 1000;
 
-      if (cacheAgeMs < fifteenMinutesMs) {
-        const formattedGallery = existing.gallery.map((item: any, idx: number) => ({
-          id: `img-${idx}`,
-          url: typeof item === 'string' ? item : item.url,
-          label: typeof item === 'string' ? 'Experience' : item.label || 'Destination Spot',
-          category: typeof item === 'object' && item.category ? item.category : CATEGORIES[idx % CATEGORIES.length].category,
-          caption: `${destination} - ${typeof item === 'object' && item.label ? item.label : 'Scenic View'}`,
-          attribution: 'Photo via Unsplash / OnlyExplore Travel Intelligence',
-        }));
-
-        const responseData = {
-          destination: existing.destination,
-          heroImage: existing.heroImage,
-          gallery: formattedGallery,
-          fromCache: true,
-        };
-
-        await cacheService.set(redisKey, responseData, 15 * 60);
-        return NextResponse.json(responseData);
-      }
-    }
-
-    // 3. Fetch Hero Image
-    const heroPool = await ImageService.fetchBulkPremiumImages(`${destination} cinematic travel landscape`, 3);
-    const heroImage = heroPool[0] || FALLBACK_HERO;
-
-    // 4. Fetch Categorized Gallery in Parallel across 8 categories
-    const galleryItems: Array<{ id: string; url: string; label: string; category: string; caption: string; attribution: string }> = [];
-    const usedUrls = new Set<string>([heroImage]);
-
-    const categoryResults = await Promise.all(
-      CATEGORIES.map(async (cat) => {
-        const results = await ImageService.fetchBulkPremiumImages(`${destination} ${cat.modifier}`, 2);
-        return results.map((url) => ({
-          url,
-          label: cat.label,
-          category: cat.category,
-        }));
-      })
-    );
-
-    // Merge & Deduplicate
-    let itemIdx = 0;
-    for (const results of categoryResults) {
-      for (const item of results) {
-        if (!usedUrls.has(item.url) && galleryItems.length < 16) {
-          galleryItems.push({
-            id: `img-${itemIdx++}`,
-            url: item.url,
-            label: item.label,
-            category: item.category,
-            caption: `Breathtaking ${item.category.toLowerCase()} view in ${destination}`,
-            attribution: 'Photo via Unsplash / OnlyExplore',
-          });
-          usedUrls.add(item.url);
+      if (cacheAgeMs < maxAgeMs) {
+        const cleanGallery = ((existing as any).gallery || []).filter(
+          (item: any) => item?.url && !isBadOrUnverifiedImageUrl(item.url, resolved.name)
+        );
+        if (cleanGallery.length > 0) {
+          const responseData = {
+            destination: resolved.name,
+            slug: resolved.slug,
+            heroImage: (existing as any).heroImage,
+            heroAttribution: (existing as any).heroAttribution,
+            heroSource: (existing as any).heroSource,
+            gallery: cleanGallery,
+            unavailable: false,
+            fromCache: true,
+          };
+          await cacheService.set(redisKey, responseData, 60 * 60).catch(() => {});
+          return NextResponse.json(responseData);
         }
       }
     }
 
-    if (galleryItems.length === 0) {
-      galleryItems.push({
-        id: 'img-0',
-        url: ImageService.optimizeUnsplashUrl(`https://images.unsplash.com/featured/800x600/?${encodeURIComponent(destination)},travel`),
-        label: 'Destination Landmark',
-        category: 'Attractions',
-        caption: `Iconic view of ${destination}`,
-        attribution: 'Photo via Unsplash',
-      });
+    // Fetch fresh geographically verified images (Wikimedia + targeted Unsplash/Pexels)
+    const galleryResult = await ImageService.fetchDestinationGallery(resolved);
+
+    // Never persist failed/unavailable results into DB
+    if (!galleryResult.unavailable && galleryResult.heroImage && galleryResult.gallery.length > 0) {
+      await DestinationImages.findOneAndUpdate(
+        { destination: resolved.slug },
+        {
+          destination: resolved.slug,
+          slug: resolved.slug,
+          heroImage: galleryResult.heroImage,
+          heroAttribution: galleryResult.heroAttribution,
+          heroSource: galleryResult.heroSource,
+          gallery: galleryResult.gallery,
+          cacheVersion: 2,
+          lastFetched: new Date(),
+        },
+        { upsert: true, new: true }
+      ).catch(() => {});
+
+      await cacheService
+        .set(redisKey, { ...galleryResult, fromCache: false }, 60 * 60)
+        .catch(() => {});
     }
 
-    const responseData = {
-      destination: key,
-      heroImage,
-      gallery: galleryItems,
-      fromCache: false,
-    };
-
-    // 5. Save to Cache
-    await DestinationImages.findOneAndUpdate(
-      { destination: key },
-      {
-        destination: key,
-        heroImage,
-        gallery: galleryItems,
-        lastFetched: new Date(),
-      },
-      { upsert: true, new: true }
-    );
-
-    await cacheService.set(redisKey, responseData, 15 * 60);
-
-    return NextResponse.json(responseData);
-  } catch (error) {
-    console.error('destination-images API error:', error);
     return NextResponse.json({
-      destination: key,
-      heroImage: FALLBACK_HERO,
-      gallery: [
-        {
-          id: 'img-fallback',
-          url: FALLBACK_HERO,
-          label: 'Explore Destination',
-          category: 'Attractions',
-          caption: `Scenic view of ${destination}`,
-          attribution: 'Photo via Unsplash',
-        },
-      ],
+      ...galleryResult,
+      fromCache: false,
+    });
+  } catch (error) {
+    console.error("[destination-images API] Error:", error);
+    return NextResponse.json({
+      destination: rawDest,
+      heroImage: null,
+      gallery: [],
+      unavailable: true,
       fromCache: false,
       error: true,
     });

@@ -96,6 +96,24 @@ export async function POST(req: NextRequest) {
       parsedData = aiOutput;
     }
 
+    // Preserve dashboard sections if the edit flow omitted non-day fields
+    if (typeof rawItinerary === "object" && parsedData && typeof parsedData === "object") {
+      parsedData = {
+        ...rawItinerary,
+        ...parsedData,
+        tripOverview: parsedData.tripOverview || rawItinerary.tripOverview,
+        budgetBreakdown: parsedData.budgetBreakdown || rawItinerary.budgetBreakdown,
+        hotels: parsedData.hotels?.length ? parsedData.hotels : rawItinerary.hotels,
+        restaurants: parsedData.restaurants?.length ? parsedData.restaurants : rawItinerary.restaurants,
+        emergencyInfo: parsedData.emergencyInfo || rawItinerary.emergencyInfo,
+        packingChecklist: parsedData.packingChecklist?.length ? parsedData.packingChecklist : rawItinerary.packingChecklist,
+        travelEssentials: parsedData.travelEssentials?.length ? parsedData.travelEssentials : rawItinerary.travelEssentials,
+        healthSafety: parsedData.healthSafety?.length ? parsedData.healthSafety : rawItinerary.healthSafety,
+        heroImage: parsedData.heroImage || rawItinerary.heroImage,
+        images: parsedData.images || rawItinerary.images,
+      };
+    }
+
     // Stage 6: Success Serialization
     stage = "Response Serialization";
     console.log(`[Edit API] Stage: ${stage} - Success!`);

@@ -4,10 +4,9 @@ import { maskSecret, sanitizeError, classifyError } from '@/lib/testCenter/serve
 
 export async function GET(_req: NextRequest) {
   const start = performance.now();
-  const apiKey =
-    process.env.OPENWEATHER_API_KEY ||
-    process.env.WEATHER_API_KEY ||
-    process.env.NEXT_PUBLIC_OPENWEATHER_API_KEY;
+  const owKey = process.env.OPENWEATHER_API_KEY || process.env.NEXT_PUBLIC_OPENWEATHER_API_KEY;
+  const waKey = process.env.WEATHER_API_KEY;
+  const apiKey = owKey || waKey;
 
   const envStatus = [
     {
@@ -57,8 +56,46 @@ export async function GET(_req: NextRequest) {
   }
 
   try {
+    if (!owKey && waKey) {
+      const waRes = await fetch(
+        `https://api.weatherapi.com/v1/current.json?key=${waKey}&q=31.1048,77.1734&aqi=no`,
+        { signal: AbortSignal.timeout(10000) }
+      );
+      const duration = Math.round(performance.now() - start);
+      const waData = await waRes.json().catch(() => ({}));
+      if (!waRes.ok) {
+        return NextResponse.json({
+          success: false,
+          service: 'WeatherAPI',
+          category: 'Maps & Location',
+          configured: true,
+          authenticated: false,
+          reachable: true,
+          httpStatus: waRes.status,
+          responseTimeMs: duration,
+          testedAt: new Date().toISOString(),
+          resultSummary: `WeatherAPI HTTP ${waRes.status}: ${waData?.error?.message || waRes.statusText}`,
+          envStatus,
+        });
+      }
+      return NextResponse.json({
+        success: true,
+        service: 'WeatherAPI',
+        category: 'Maps & Location',
+        configured: true,
+        authenticated: true,
+        reachable: true,
+        httpStatus: 200,
+        responseTimeMs: duration,
+        testedAt: new Date().toISOString(),
+        resultSummary: `WeatherAPI verified for ${waData?.location?.name}: ${waData?.current?.temp_c}°C`,
+        envStatus,
+        data: waData,
+      });
+    }
+
     const city = 'Shimla';
-    const url = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city)}&appid=${apiKey}&units=metric`;
+    const url = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city)}&appid=${owKey}&units=metric`;
     const weatherRes = await fetch(url, { signal: AbortSignal.timeout(10000) });
     const duration = Math.round(performance.now() - start);
 

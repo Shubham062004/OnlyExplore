@@ -60,12 +60,9 @@ function formatDuration(seconds: number | null): string | null {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-const FALLBACK_THUMBNAIL =
-  "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=400&auto=format&fit=crop";
-
 export function SocialContentCard({ item }: { item: NormalizedSocialContent }) {
-  const [imgSrc, setImgSrc] = useState(item.thumbnailUrl || FALLBACK_THUMBNAIL);
-  const [imgError, setImgError] = useState(false);
+  const [imgSrc, setImgSrc] = useState(item.thumbnailUrl || "");
+  const [imgError, setImgError] = useState(!item.thumbnailUrl);
 
   const relativeTime = formatRelativeTime(item.publishedAt);
   const formattedViews = formatCount(item.views);
@@ -80,19 +77,23 @@ export function SocialContentCard({ item }: { item: NormalizedSocialContent }) {
     <div className="group bg-card rounded-[2rem] border border-border/50 shadow-xl shadow-black/5 overflow-hidden min-w-[280px] max-w-[320px] flex-shrink-0 transition-all duration-500 hover:shadow-2xl hover:shadow-primary/10 hover:-translate-y-1 hover:border-primary/30">
       {/* ── Thumbnail ──────────────────────────────────────────────────── */}
       <div className="relative w-full h-44 overflow-hidden bg-muted">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={imgSrc}
-          alt={item.title}
-          onError={() => {
-            if (!imgError) {
+        {!imgError && imgSrc ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={imgSrc}
+            alt={item.title}
+            onError={() => {
               setImgError(true);
-              setImgSrc(FALLBACK_THUMBNAIL);
-            }
-          }}
-          className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-          loading="lazy"
-        />
+              setImgSrc("");
+            }}
+            className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+            loading="lazy"
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-muted to-primary/10 text-xs font-semibold text-muted-foreground">
+            {platformLabel}
+          </div>
+        )}
 
         {/* Gradient overlay */}
         <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />

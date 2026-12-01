@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, useMemo } from "react";
-import { Loader2, ImageOff, MapPin, Maximize2, Camera } from "lucide-react";
+import { ImageOff, MapPin, Maximize2, Camera, AlertTriangle, Compass } from "lucide-react";
 import { PlaceModal } from "@/components/PlaceModal";
 import {
   QuickFacts,
@@ -56,12 +56,11 @@ interface GalleryItem {
 }
 
 interface GalleryImages {
-  heroImage: string;
+  heroImage: string | null;
+  heroAttribution?: string;
   gallery: GalleryItem[];
+  unavailable?: boolean;
 }
-
-const FALLBACK_HERO =
-  "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=1600&auto=format&fit=crop";
 
 const GALLERY_CATEGORIES = [
   "All",
@@ -82,40 +81,56 @@ function DestinationHero({
   title,
   description,
   heroImage,
+  locationLabel,
+  attribution,
 }: {
   title: string;
   description: string;
-  heroImage: string;
+  heroImage: string | null | undefined;
+  locationLabel?: string;
+  attribution?: string;
 }) {
-  const [src, setSrc] = useState(safeImageResolver(heroImage, title, FALLBACK_HERO));
-  useEffect(() => setSrc(safeImageResolver(heroImage, title, FALLBACK_HERO)), [heroImage, title]);
+  const initial = safeImageResolver(heroImage, title);
+  const [src, setSrc] = useState(initial);
+  const [failed, setFailed] = useState(!initial);
+
+  useEffect(() => {
+    const resolved = safeImageResolver(heroImage, title);
+    setSrc(resolved);
+    setFailed(!resolved);
+  }, [heroImage, title]);
 
   return (
-    <div id="overview" className="relative w-full h-[520px] md:h-[640px] flex items-end overflow-hidden rounded-b-[3rem] md:rounded-b-[4rem]">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={src}
-        alt={title}
-        onError={() => setSrc(FALLBACK_HERO)}
-        className="absolute inset-0 w-full h-full object-cover"
-        loading="eager"
-      />
-      <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/40 to-transparent" />
-      <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />
+    <div id="overview" className="relative w-full h-[460px] md:h-[580px] flex items-end overflow-hidden rounded-b-[3rem] md:rounded-b-[4rem] bg-gradient-to-br from-slate-900 via-violet-950 to-indigo-950">
+      {!failed && src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt={title}
+          onError={() => setFailed(true)}
+          className="absolute inset-0 w-full h-full object-cover"
+          loading="eager"
+        />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center opacity-20 pointer-events-none">
+          <ImageOff className="w-24 h-24 text-white" />
+        </div>
+      )}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/45 to-transparent" />
+      <div className="absolute inset-0 bg-gradient-to-r from-black/35 to-transparent" />
 
-      <div className="relative z-10 w-full px-6 md:px-16 pb-24 md:pb-32">
+      <div className="relative z-10 w-full px-6 md:px-16 pb-20 md:pb-28">
         <div className="max-w-4xl space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-2 bg-white/10 backdrop-blur-md border border-white/20 text-white text-[10px] md:text-xs font-bold uppercase tracking-[0.2em] px-4 py-2 rounded-full">
               <MapPin className="w-3.5 h-3.5 text-primary" />
-              Travel Destination Guide
+              {locationLabel || "Destination Guide"}
             </div>
-            <div className="inline-flex items-center gap-1.5 bg-emerald-500/20 backdrop-blur-md border border-emerald-400/30 text-emerald-300 text-[10px] font-black uppercase tracking-wider px-3.5 py-1.5 rounded-full">
-              Verified Real Data
-            </div>
-            <div className="inline-flex items-center gap-1.5 bg-amber-500/20 backdrop-blur-md border border-amber-400/30 text-amber-300 text-[10px] font-black uppercase tracking-wider px-3.5 py-1.5 rounded-full">
-              Live Weather Sync
-            </div>
+            {attribution && (
+              <div className="inline-flex items-center gap-1.5 bg-black/40 backdrop-blur-md border border-white/15 text-zinc-200 text-[10px] font-medium px-3 py-1.5 rounded-full">
+                {attribution}
+              </div>
+            )}
           </div>
           <h1 className="text-5xl md:text-8xl font-black font-headline text-white drop-shadow-2xl leading-[0.9] uppercase tracking-tighter">
             {title}
@@ -304,92 +319,24 @@ export default function DestinationContent({
     if (place) handlePlaceClick(place);
   }, [explorerPoints, guide, handlePlaceClick]);
 
-  const isPremium = true;
-  const heroImage = gallery?.heroImage || guide?.popularPlaces?.[0]?.image || FALLBACK_HERO;
+  const heroImage = gallery?.heroImage || guide?.heroImage || guide?.popularPlaces?.[0]?.image || null;
   const heroTitle = guide?.hero?.title || destination;
-  const heroDescription = guide?.hero?.description || `Adventure unscripted. Uncover the magic of ${destination}.`;
-
-  const fallbackRentals = useMemo(() => [
-    {
-      name: `${destination} City Sightseeing & Chauffeur Cab`,
-      type: "Cab",
-      cost: "₹1,400/day",
-      rating: 4.8,
-      location: destination,
-      bestFor: "Day Trips & City Sightseeing",
-      image: "https://images.unsplash.com/photo-1549317661-bd32c8ce0db2?q=80&w=800&auto=format&fit=crop",
-      imageQuery: `${destination} taxi cab`,
-    },
-    {
-      name: `${destination} Self-Drive Car Rental`,
-      type: "Self Drive",
-      cost: "₹2,200/day",
-      rating: 4.7,
-      location: destination,
-      bestFor: "Outstation Trips & Flexible Exploration",
-      image: "https://images.unsplash.com/photo-1503376780353-7e6692767b70?q=80&w=800&auto=format&fit=crop",
-      imageQuery: `${destination} self drive car`,
-    },
-    {
-      name: `${destination} City Scooter & Bike Rentals`,
-      type: "Scooter",
-      cost: "₹550/day",
-      rating: 4.9,
-      location: destination,
-      bestFor: "Heritage Lanes & Quick Commutes",
-      image: "https://images.unsplash.com/photo-1558981403-c5f9899a28bc?q=80&w=800&auto=format&fit=crop",
-      imageQuery: `${destination} scooter bike rental`,
-    },
-  ], [destination]);
+  const heroDescription = guide?.hero?.description || `Verified attractions, seasonal travel guidance, and local essentials for ${destination}.`;
 
   const effectiveRentals = useMemo(() => {
-    if (guide?.rentals && guide.rentals.length > 0) return guide.rentals;
-    return fallbackRentals;
-  }, [guide?.rentals, fallbackRentals]);
-
-  const fallbackActivities = useMemo(() => [
-    {
-      name: `${destination} Heritage & Cultural Exploration`,
-      description: `Explore the historical monuments, grand architectural landmarks, and rich living heritage of ${destination}.`,
-      category: "Culture",
-      season: "All-Season" as const,
-      difficulty: "Easy" as const,
-      intensity: "Low" as const,
-      imageQuery: `${destination} heritage monument`,
-      image: "https://images.unsplash.com/photo-1548013146-72479768bada?q=80&w=800&auto=format&fit=crop",
-      duration: "3 hours",
-      rating: 4.9,
-    },
-    {
-      name: `${destination} Street Food & Culinary Walk`,
-      description: `Savor the world-famous kebabs, chaats, and royal delicacies at century-old eateries across ${destination}.`,
-      category: "Food",
-      season: "All-Season" as const,
-      difficulty: "Easy" as const,
-      intensity: "Low" as const,
-      imageQuery: `${destination} street food culinary`,
-      image: "https://images.unsplash.com/photo-1504674900247-0877df9cc836?q=80&w=800&auto=format&fit=crop",
-      duration: "2.5 hours",
-      rating: 4.8,
-    },
-    {
-      name: `${destination} Old City Photography & Craft Trail`,
-      description: `Wander through historic lanes discovering handcrafted textiles, chikankari embroidery, and vintage alleyways.`,
-      category: "Shopping",
-      season: "All-Season" as const,
-      difficulty: "Easy" as const,
-      intensity: "Medium" as const,
-      imageQuery: `${destination} craft market`,
-      image: "https://images.unsplash.com/photo-1516483638261-f4dbaf036963?q=80&w=800&auto=format&fit=crop",
-      duration: "3 hours",
-      rating: 4.9,
-    },
-  ], [destination]);
+    return Array.isArray(guide?.rentals) ? guide.rentals : [];
+  }, [guide?.rentals]);
 
   const effectiveActivities = useMemo(() => {
-    if (guide?.activities && guide.activities.length > 0) return guide.activities;
-    return fallbackActivities;
-  }, [guide?.activities, fallbackActivities]);
+    return Array.isArray(guide?.activities) ? guide.activities : [];
+  }, [guide?.activities]);
+
+  const nearbyCategoryEntries = useMemo(() => {
+    if (!guide?.nearbyPlaces) return [];
+    return Object.entries(guide.nearbyPlaces as Record<string, any[]>).filter(
+      ([, list]) => Array.isArray(list)
+    );
+  }, [guide?.nearbyPlaces]);
 
   return (
     <div className="w-full pb-12">
@@ -399,6 +346,8 @@ export default function DestinationContent({
           title={heroTitle}
           description={heroDescription}
           heroImage={heroImage}
+          locationLabel={guide?.quickFacts?.location}
+          attribution={gallery?.heroAttribution || guide?.heroAttribution}
         />
       </SectionLoader>
 
@@ -409,6 +358,20 @@ export default function DestinationContent({
             {guide?.quickFacts && <QuickFacts facts={guide.quickFacts} destination={destination} />}
           </SectionLoader>
         </ErrorBoundary>
+
+        {guide?.seasonalAdvisory && (
+          <div className="mt-6 p-4 md:p-5 rounded-3xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="text-[10px] font-black uppercase tracking-widest text-amber-700">
+                Seasonal &amp; Access Advisory — {destination}
+              </div>
+              <p className="text-xs md:text-sm font-medium text-foreground leading-relaxed">
+                {guide.seasonalAdvisory}
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 3. Sticky Navigation Bar */}
@@ -507,21 +470,60 @@ export default function DestinationContent({
           </ErrorBoundary>
         )}
 
-        {/* 9. Interactive Smart Map */}
+        {/* 9. Interactive Smart Map (Always renders with verified destination coordinates & 9 POI categories) */}
         <div id="map-explorer" className="scroll-mt-28">
           <ErrorBoundary sectionName="Map Explorer">
-            <SectionLoader loading={loading} skeleton={<MapExplorerSkeleton />}>
-              {isPremium && explorerPoints.length > 0 && (
-                <MapExplorer
-                  points={explorerPoints}
-                  destination={destination}
-                  activeIndex={activeExplorerIndex}
-                  onIndexChange={setActiveExplorerIndex}
-                />
-              )}
+            <SectionLoader loading={loading && !guide} skeleton={<MapExplorerSkeleton />}>
+              <MapExplorer
+                points={explorerPoints}
+                destination={destination}
+                center={guide?.coordinates}
+                activeIndex={activeExplorerIndex}
+                onIndexChange={setActiveExplorerIndex}
+              />
             </SectionLoader>
           </ErrorBoundary>
         </div>
+
+        {/* 9b. Separated Verified Nearby Essential Services Directory */}
+        {nearbyCategoryEntries.length > 0 && (
+          <div className="my-12 space-y-6">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 px-3 py-1 bg-primary/10 text-primary rounded-full text-[10px] font-black uppercase tracking-widest border border-primary/20">
+                <Compass className="w-3.5 h-3.5" /> Verified Local Infrastructure
+              </div>
+              <h3 className="text-2xl md:text-4xl font-black font-headline uppercase tracking-tighter">
+                Essential Services Around <span className="text-primary">{destination}</span>
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {nearbyCategoryEntries.map(([catName, items]) => (
+                <div key={catName} className="p-5 rounded-3xl bg-card border border-border/60 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black uppercase tracking-wider text-primary">{catName}</span>
+                    <span className="text-[10px] font-bold text-muted-foreground">
+                      {items.length > 0 ? `${items.length} verified` : "None within radius"}
+                    </span>
+                  </div>
+                  {items.length > 0 ? (
+                    <ul className="space-y-2">
+                      {items.slice(0, 4).map((spot: any, idx: number) => (
+                        <li key={spot.id || idx} className="text-xs flex items-start justify-between gap-2 border-t border-border/30 pt-2 first:border-0 first:pt-0">
+                          <span className="font-semibold text-foreground line-clamp-1">{spot.name}</span>
+                          <span className="text-[10px] text-muted-foreground shrink-0">{spot.formattedDistance}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-xs text-muted-foreground italic">
+                      No verified {catName.toLowerCase()} reported near {destination}.
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* 10. Rentals */}
         <ErrorBoundary sectionName="Rentals">
@@ -538,7 +540,11 @@ export default function DestinationContent({
         {/* 11. Dynamic Weather Widget */}
         <ErrorBoundary sectionName="Weather">
           <div id="weather" className="scroll-mt-28">
-            <WeatherCard destination={destination} />
+            <WeatherCard
+              destination={destination}
+              lat={guide?.coordinates?.lat}
+              lng={guide?.coordinates?.lng}
+            />
           </div>
         </ErrorBoundary>
 

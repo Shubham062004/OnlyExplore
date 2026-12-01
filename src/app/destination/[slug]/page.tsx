@@ -1,51 +1,71 @@
 import { getServerSession } from "next-auth";
+import { notFound, redirect } from "next/navigation";
 import { authOptions } from "@/lib/auth";
 import DestinationContent from "./DestinationContent";
 import { DestinationSidebar } from "./DestinationSidebar";
-import { DestinationSkeleton } from "@/components/destination/DestinationComponents";
-import type { Metadata, ResolvingMetadata } from 'next';
+import { resolveDestinationIdentity } from "@/lib/destinationResolver";
+import { safeDecodeURIComponent } from "@/lib/destinationRegistry";
+import type { Metadata } from "next";
 
 export async function generateMetadata(
-  { params }: { params: Promise<{ slug: string }> },
-  parent: ResolvingMetadata
+  { params }: { params: Promise<{ slug: string }> }
 ): Promise<Metadata> {
   const { slug } = await params;
-  const decodedSlug = decodeURIComponent(slug);
-  const titleFormatted = decodedSlug.charAt(0).toUpperCase() + decodedSlug.slice(1).toLowerCase();
+  const resolved = await resolveDestinationIdentity(slug);
+
+  if (!resolved) {
+    return {
+      title: "Destination Not Found | OnlyExplore",
+      description: "The requested travel destination could not be found on OnlyExplore.",
+    };
+  }
+
+  const locationLabel = resolved.state && resolved.state !== resolved.name
+    ? `${resolved.name}, ${resolved.state}`
+    : `${resolved.name}, ${resolved.country}`;
 
   return {
-    title: `Explore ${titleFormatted} Travel Guide | OnlyExplore`,
-    description: `Discover the best activities, hotels, and itineraries for ${titleFormatted}. Start planning your perfect trip today with OnlyExplore.`,
+    title: `Explore ${resolved.name} Travel Guide | OnlyExplore`,
+    description: `Verified travel guide, real attractions, local essentials, and AI itinerary planning for ${locationLabel}.`,
+    alternates: {
+      canonical: `https://onlyexplore.me/destination/${resolved.slug}`,
+    },
     openGraph: {
-      title: `Explore ${titleFormatted} Travel Guide`,
-      description: `Discover the best activities, hotels, and itineraries for ${titleFormatted}.`,
+      title: `Explore ${resolved.name} Travel Guide`,
+      description: `Discover verified places, stays, weather, and itineraries for ${locationLabel}.`,
       type: "website",
-      images: [
-        {
-          url: `https://onlyexplore.app/api/og?title=${encodeURIComponent(titleFormatted)}`,
-          width: 1200,
-          height: 630,
-          alt: `${titleFormatted} Travel Guide`,
-        },
-      ],
+      url: `https://onlyexplore.me/destination/${resolved.slug}`,
     },
   };
 }
 
 export default async function DestinationPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const decodedSlug = decodeURIComponent(slug);
+  const resolved = await resolveDestinationIdentity(slug);
+
+  if (!resolved) {
+    notFound();
+  }
+
+  // Canonicalize slug casing, encoding, and aliases without causing infinite redirects
+  const decodedRaw = safeDecodeURIComponent(slug).trim();
+  if (slug !== resolved.slug || decodedRaw !== resolved.slug) {
+    redirect(`/destination/${resolved.slug}`);
+  }
+
   const session = await getServerSession(authOptions);
-  
-  // Clean up title format
-  const titleFormatted = decodedSlug.charAt(0).toUpperCase() + decodedSlug.slice(1).toLowerCase();
 
   const jsonLd = {
-    '@context': 'https://schema.org',
-    '@type': 'TouristDestination',
-    name: titleFormatted,
-    description: `Ultimate travel guide and itinerary planner for ${titleFormatted}.`,
-    url: `https://onlyexplore.app/destination/${encodeURIComponent(titleFormatted.toLowerCase())}`
+    "@context": "https://schema.org",
+    "@type": "TouristDestination",
+    name: resolved.name,
+    description: `Verified travel guide and itinerary planner for ${resolved.name}, ${resolved.state}, ${resolved.country}.`,
+    url: `https://onlyexplore.me/destination/${resolved.slug}`,
+    geo: {
+      "@type": "GeoCoordinates",
+      latitude: resolved.coordinates.lat,
+      longitude: resolved.coordinates.lng,
+    },
   };
 
   return (
@@ -56,7 +76,7 @@ export default async function DestinationPage({ params }: { params: Promise<{ sl
       />
       <DestinationSidebar />
       <div className="flex-1 flex flex-col relative h-screen overflow-y-auto w-full">
-        <DestinationContent destination={titleFormatted} session={session} />
+        <DestinationContent destination={resolved.name} session={session} />
         
         {/* Footer */}
         <footer className="mt-20 border-t py-12 bg-muted/30">

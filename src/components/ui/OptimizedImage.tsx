@@ -1,64 +1,22 @@
 "use client";
 
-/**
- * OptimizedImage — Production-grade image component for OnlyExplore
- * 
- * Features:
- * - Supports Unsplash, Pexels, and Cloudinary images through Next.js Image
- * - Blur placeholder during load
- * - Graceful error fallback with beautiful gradient placeholder
- * - Lazy loading by default (opt-in priority for hero images)
- * - CDN parameter optimization (WebP, auto-format)
- */
+import { useState, useCallback, memo, useEffect } from "react";
+import Image from "next/image";
+import { ImageOff } from "lucide-react";
+import {
+  BLUR_PLACEHOLDER,
+  isBadOrUnverifiedImageUrl,
+  optimizeImageUrl,
+} from "@/lib/imageUtils";
 
-import { useState, useCallback, memo } from 'react';
-import Image from 'next/image';
-import { ImageOff } from 'lucide-react';
-
-// Tiny transparent base64 SVG for blur placeholder
-const BLUR_DATA_URL = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCIgdmlld0JveD0iMCAwIDEwMCAxMDAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMWExYTJlIiBzdG9wLW9wYWNpdHk9IjAuNCIvPjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzE2MjEzZSIgc3RvcC1vcGFjaXR5PSIwLjQiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0idXJsKCNnKSIvPjwvc3ZnPg==';
-
-const FALLBACK_IMAGES = [
-  "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=800&auto=format&fit=crop",
-  "https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?q=80&w=800&auto=format&fit=crop",
-  "https://images.unsplash.com/photo-1503220317375-aaad61436b1b?q=80&w=800&auto=format&fit=crop",
-];
-
-function getFallbackImage() {
-  return FALLBACK_IMAGES[Math.floor(Math.random() * FALLBACK_IMAGES.length)];
-}
-
-/**
- * Checks if a URL is from a known, whitelisted image CDN.
- */
 function isKnownCDN(url: string): boolean {
   return (
-    url.includes('unsplash.com') ||
-    url.includes('images.pexels.com') ||
-    url.includes('res.cloudinary.com')
+    url.includes("images.unsplash.com") ||
+    url.includes("images.pexels.com") ||
+    url.includes("res.cloudinary.com") ||
+    url.includes("upload.wikimedia.org") ||
+    url.includes("thumb.wikimedia.org")
   );
-}
-
-/**
- * Optimizes image URLs for performance.
- * Appends auto-format, WebP, and width params for supported CDNs.
- */
-function optimizeUrl(url: string, width: number): string {
-  if (!url) return getFallbackImage();
-
-  // Unsplash optimization
-  if (url.includes('unsplash.com')) {
-    const baseUrl = url.split('?')[0];
-    return `${baseUrl}?auto=format&fit=crop&q=80&w=${width}`;
-  }
-
-  // Cloudinary optimization
-  if (url.includes('res.cloudinary.com') && !url.includes(`w_${width}`)) {
-    return url.replace('/upload/', `/upload/w_${width},q_80,f_auto/`);
-  }
-
-  // Pexels images are already optimized via their API
-  return url;
 }
 
 interface OptimizedImageProps {
@@ -70,9 +28,7 @@ interface OptimizedImageProps {
   priority?: boolean;
   className?: string;
   sizes?: string;
-  /** 'hero' = 1600px, 'card' = 800px, 'thumb' = 400px */
-  variant?: 'hero' | 'card' | 'thumb';
-  /** Show ImageOff icon on error instead of fallback image */
+  variant?: "hero" | "card" | "thumb";
   showErrorIcon?: boolean;
   onLoad?: () => void;
 }
@@ -84,56 +40,67 @@ export const OptimizedImage = memo(function OptimizedImage({
   height,
   fill = false,
   priority = false,
-  className = '',
+  className = "",
   sizes,
-  variant = 'card',
-  showErrorIcon = false,
+  variant = "card",
   onLoad,
 }: OptimizedImageProps) {
   const [hasError, setHasError] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
 
-  const targetWidth = variant === 'hero' ? 1600 : variant === 'thumb' ? 400 : 800;
-  const optimizedSrc = optimizeUrl(src || '', targetWidth);
+  useEffect(() => {
+    setHasError(false);
+    setIsLoaded(false);
+  }, [src]);
+
+  const targetWidth = variant === "hero" ? 1600 : variant === "thumb" ? 400 : 800;
+  const isValid = !isBadOrUnverifiedImageUrl(src, alt);
+  const optimizedSrc = isValid && src ? optimizeImageUrl(src, targetWidth) : "";
 
   const handleError = useCallback(() => {
-    if (!hasError) {
-      setHasError(true);
-    }
-  }, [hasError]);
+    setHasError(true);
+  }, []);
 
   const handleLoad = useCallback(() => {
     setIsLoaded(true);
     onLoad?.();
   }, [onLoad]);
 
-  // If error and showErrorIcon, render gradient placeholder
-  if (hasError && showErrorIcon) {
+  // Graceful unavailable state — NEVER substitute unrelated stock photos
+  if (!isValid || !optimizedSrc || hasError) {
     return (
-      <div className={`flex items-center justify-center bg-gradient-to-br from-zinc-800 via-zinc-900 to-zinc-950 text-muted-foreground ${className}`}>
-        <ImageOff className="w-8 h-8 opacity-20" />
+      <div
+        role="img"
+        aria-label={`${alt} image unavailable`}
+        className={`flex flex-col items-center justify-center bg-gradient-to-br from-muted via-muted/70 to-primary/10 text-muted-foreground p-4 text-center ${
+          fill ? "absolute inset-0 w-full h-full" : ""
+        } ${className}`}
+        style={!fill && height ? { minHeight: height } : undefined}
+      >
+        <ImageOff className="w-7 h-7 opacity-40 mb-1.5" />
+        <span className="text-[11px] font-medium opacity-70 line-clamp-1 max-w-[90%]">
+          Photo unavailable
+        </span>
       </div>
     );
   }
 
-  const resolvedSrc = hasError ? getFallbackImage() : optimizedSrc;
-  const defaultSizes = fill 
-    ? sizes || '(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw'
+  const defaultSizes = fill
+    ? sizes || "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
     : sizes;
 
-  // Use next/image for all known CDN images (Unsplash, Pexels, Cloudinary)
-  const isOptimizable = isKnownCDN(resolvedSrc);
-
-  if (isOptimizable) {
+  if (isKnownCDN(optimizedSrc)) {
     const imgProps: any = {
-      src: resolvedSrc,
+      src: optimizedSrc,
       alt,
-      className: `transition-opacity duration-500 ${isLoaded ? 'opacity-100' : 'opacity-0'} ${className}`,
-      loading: priority ? 'eager' : 'lazy',
+      className: `transition-opacity duration-500 ${
+        isLoaded ? "opacity-100" : "opacity-0"
+      } ${className}`,
+      loading: priority ? "eager" : "lazy",
       onError: handleError,
       onLoad: handleLoad,
-      placeholder: 'blur' as const,
-      blurDataURL: BLUR_DATA_URL,
+      placeholder: "blur" as const,
+      blurDataURL: BLUR_PLACEHOLDER,
       quality: 80,
     };
 
@@ -149,21 +116,27 @@ export const OptimizedImage = memo(function OptimizedImage({
       imgProps.priority = true;
     }
 
+    // Avoid runtime Next Image host mismatches for unmapped wikimedia subdomains if any
+    if (optimizedSrc.includes("wikimedia.org")) {
+      imgProps.unoptimized = true;
+    }
+
     return <Image {...imgProps} />;
   }
 
-  // For non-CDN images, use regular img with lazy loading and gradient fallback on error
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={resolvedSrc}
+      src={optimizedSrc}
       alt={alt}
-      className={`transition-opacity duration-500 ${isLoaded ? 'opacity-100' : 'opacity-70'} ${className}`}
-      loading={priority ? 'eager' : 'lazy'}
+      className={`transition-opacity duration-500 ${
+        isLoaded ? "opacity-100" : "opacity-80"
+      } ${className}`}
+      loading={priority ? "eager" : "lazy"}
       onError={handleError}
       onLoad={handleLoad}
-      width={fill ? undefined : (width || targetWidth)}
-      height={fill ? undefined : (height || Math.round((width || targetWidth) * 0.625))}
+      width={fill ? undefined : width || targetWidth}
+      height={fill ? undefined : height || Math.round((width || targetWidth) * 0.625)}
     />
   );
 });

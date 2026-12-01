@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 interface Destination {
   name: string;
   image: string;
+  slug?: string;
 }
 
 interface Category {
@@ -56,8 +57,8 @@ export function CategorySection({ category }: CategorySectionProps) {
         tabIndex={-1}
       >
         {category.destinations.map((dest, i) => (
-          <div key={i} className="snap-start shrink-0 p-1 pt-4">
-            <DestinationCard name={dest.name} image={dest.image} />
+          <div key={dest.slug || i} className="snap-start shrink-0 p-1 pt-4">
+            <DestinationCard name={dest.name} image={dest.image} slug={dest.slug} />
           </div>
         ))}
       </div>

@@ -119,7 +119,8 @@ export default function ApiTestCenterDashboard() {
   const totalCount = INTEGRATION_SERVICES.length;
   const testedCount = Object.keys(results).length;
   const passedCount = Object.values(results).filter((r) => r.success).length;
-  const failedCount = Object.values(results).filter((r) => !r.success).length;
+  const notConfiguredCount = Object.values(results).filter((r) => !r.success && !r.configured).length;
+  const failedCount = Object.values(results).filter((r) => !r.success && r.configured).length;
 
   return (
     <div className="min-h-screen bg-slate-50/60 text-slate-900 pb-24">
@@ -206,12 +207,12 @@ export default function ApiTestCenterDashboard() {
 
           <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs">
             <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">
-              Action Required
+              Failures / Optional
             </div>
             <div className="text-2xl font-black text-rose-600">
               {failedCount}{' '}
-              <span className="text-sm font-semibold text-slate-400">
-                unconfigured/failed
+              <span className="text-sm font-semibold text-slate-500">
+                failed • {notConfiguredCount} not configured
               </span>
             </div>
             <p className="text-[11px] text-rose-700 mt-1">Requires API key or permission</p>

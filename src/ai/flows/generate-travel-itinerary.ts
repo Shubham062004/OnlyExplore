@@ -1,6 +1,6 @@
 'use server';
 /**
- * @fileOverview A travel itinerary generation AI agent.
+ * @fileOverview Grounded Travel Itinerary Generation AI Agent
  */
 
 import { ai } from '@/ai/genkit';
@@ -8,8 +8,11 @@ import { z } from 'genkit';
 import { metrics } from '@/lib/metrics';
 import { logger } from '@/lib/logger';
 import { getWeatherForDestination } from '@/lib/weather';
-import { getCoordinates, generateOfflineMapLink } from '@/lib/maps';
-import { getDestinationImages } from '@/lib/imageService';
+import { generateOfflineMapLink } from '@/lib/maps';
+import { extractCleanDestinationName } from '@/lib/destinationRegistry';
+import { resolveDestinationIdentity } from '@/lib/destinationResolver';
+import { PlacesService } from '@/services/places.service';
+import { ImageService } from '@/services/image.service';
 
 const GenerateTravelItineraryInputSchema = z.object({
   destination: z.string().describe('The desired travel destination.'),
@@ -19,11 +22,7 @@ const GenerateTravelItineraryInputSchema = z.object({
   plan: z.string().optional().describe('User plan: free or pro'),
 });
 
-export type GenerateTravelItineraryInput =
-  z.infer<typeof GenerateTravelItineraryInputSchema>;
-
-// We define the shape inline to prevent Genkit from generating $ref 
-// in JSON Schema which Gemini API strictly rejects.
+export type GenerateTravelItineraryInput = z.infer<typeof GenerateTravelItineraryInputSchema>;
 
 const TripOverviewSchema = z.object({
   bestTime: z.string().optional(),
@@ -57,7 +56,7 @@ const BudgetSchema = z.object({
   food: z.union([z.number(), z.string()]).optional(),
   activities: z.union([z.number(), z.string()]).optional(),
   transport: z.union([z.number(), z.string()]).optional(),
-  total: z.union([z.number(), z.string()]).optional()
+  total: z.union([z.number(), z.string()]).optional(),
 });
 
 const ItineraryDaySchema = z.object({
@@ -68,8 +67,6 @@ const ItineraryDaySchema = z.object({
   evening: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional(),
   cost: z.union([z.number(), z.string()]).optional(),
   travelTips: z.string().optional(),
-
-  // Fallback
   activities: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional(),
 });
 
@@ -78,15 +75,12 @@ const ItinerarySchema = z.object({
   duration: z.union([z.number(), z.string()]),
   budget: z.union([z.number(), z.string()]),
   interests: z.union([z.array(z.string()), z.string()]),
-  
   tripOverview: TripOverviewSchema.optional(),
   budgetBreakdown: BudgetSchema.optional(),
-  
   days: z.array(ItineraryDaySchema),
   hotels: z.array(HotelSchema).optional(),
   restaurants: z.array(RestaurantSchema).optional(),
   emergencyInfo: EmergencySchema.optional(),
-
   totalCost: z.union([z.number(), z.string()]).optional(),
   notes: z.string().optional(),
   weatherForecast: z.any().optional(),
@@ -98,79 +92,154 @@ const ItinerarySchema = z.object({
   mapNavigation: z.any().optional(),
   offlineMapLink: z.string().optional(),
   heroImage: z.string().optional(),
-  images: z.object({
-    hero: z.string(),
-    popularPlaces: z.array(z.object({ name: z.string(), image: z.string() })),
-    nearby: z.array(z.object({ name: z.string(), image: z.string() }))
-  }).optional(),
+  images: z
+    .object({
+      hero: z.string(),
+      popularPlaces: z.array(z.object({ name: z.string(), image: z.string() })),
+      nearby: z.array(z.object({ name: z.string(), image: z.string() })),
+    })
+    .optional(),
 });
 
-export type GenerateTravelItineraryOutput =
-  z.infer<typeof ItinerarySchema>;
+// Clean OpenAPI-compatible Gemini response schema (no $ref, no z.any, no union types)
+const GeminiItineraryOutputSchema = z.object({
+  destination: z.string(),
+  duration: z.number(),
+  budget: z.number(),
+  interests: z.array(z.string()),
+  tripOverview: z
+    .object({
+      bestTime: z.string().optional(),
+      currency: z.string().optional(),
+      visa: z.string().optional(),
+      language: z.string().optional(),
+      averageTemperature: z.string().optional(),
+    })
+    .optional(),
+  budgetBreakdown: z
+    .object({
+      flights: z.number().optional(),
+      hotels: z.number().optional(),
+      food: z.number().optional(),
+      activities: z.number().optional(),
+      transport: z.number().optional(),
+      total: z.number().optional(),
+    })
+    .optional(),
+  days: z.array(
+    z.object({
+      day: z.number(),
+      theme: z.string().optional(),
+      morning: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional(),
+      afternoon: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional(),
+      evening: z.array(z.object({ name: z.string(), description: z.string().optional() })).optional(),
+      cost: z.number().optional(),
+      travelTips: z.string().optional(),
+    })
+  ),
+  hotels: z
+    .array(
+      z.object({
+        name: z.string(),
+        type: z.enum(['Budget', 'Mid-range', 'Luxury']).optional(),
+        location: z.string().optional(),
+      })
+    )
+    .optional(),
+  restaurants: z
+    .array(
+      z.object({
+        name: z.string(),
+        cuisine: z.string().optional(),
+      })
+    )
+    .optional(),
+  emergencyInfo: z
+    .object({
+      emergencyNumber: z.string().optional(),
+      hospital: z.string().optional(),
+      embassy: z.string().optional(),
+    })
+    .optional(),
+  totalCost: z.number().optional(),
+  notes: z.string().optional(),
+  packingChecklist: z.array(z.string()).optional(),
+  travelEssentials: z.array(z.string()).optional(),
+  healthSafety: z.array(z.string()).optional(),
+  campingGear: z.array(z.string()).optional(),
+});
+
+export type GenerateTravelItineraryOutput = z.infer<typeof ItinerarySchema>;
 
 const PromptInputSchema = GenerateTravelItineraryInputSchema.extend({
   weatherInfo: z.string().optional(),
   coordinatesInfo: z.string().optional(),
+  verifiedPlacesInfo: z.string().optional(),
+  seasonalAdvisory: z.string().optional(),
   offlineLink: z.string().optional(),
 });
 
 const prompt = ai.definePrompt({
   name: 'generateTravelItineraryPrompt',
   model: 'googleai/gemini-2.5-flash',
+  config: {
+    temperature: 0.4,
+    thinkingConfig: { thinkingBudget: 0 },
+  },
   input: { schema: PromptInputSchema },
-
-  // 🔥 IMPORTANT: Return structured object directly
   output: {
-    schema: ItinerarySchema,
     format: 'json',
   },
-
   prompt: `
-You are a travel expert specializing in Indian travel planning.
+You are an expert travel planner creating a realistic, geographically accurate itinerary.
 
-Return ONLY valid JSON matching the required schema.
+Return ONLY a valid JSON object matching this exact structure (no markdown or commentary):
+{
+  "destination": string,
+  "duration": number,
+  "budget": number,
+  "interests": string[],
+  "tripOverview": { "bestTime": string, "currency": string, "language": string, "averageTemperature": string },
+  "budgetBreakdown": { "flights": number, "hotels": number, "food": number, "activities": number, "transport": number, "total": number },
+  "days": [
+    {
+      "day": number,
+      "theme": string,
+      "morning": [{ "name": string, "description": string }],
+      "afternoon": [{ "name": string, "description": string }],
+      "evening": [{ "name": string, "description": string }],
+      "cost": number,
+      "travelTips": string
+    }
+  ],
+  "hotels": [{ "name": string, "type": "Budget" | "Mid-range" | "Luxury", "location": string }],
+  "restaurants": [{ "name": string, "cuisine": string }],
+  "emergencyInfo": { "emergencyNumber": string, "hospital": string },
+  "totalCost": number,
+  "notes": string,
+  "packingChecklist": string[],
+  "travelEssentials": string[],
+  "healthSafety": string[]
+}
 
-Rules for ALL users:
+Grounded Location Facts:
+- Destination: {{destination}}
+- Duration: {{duration}}
+- Budget: {{budget}}
+- Interests: {{interests}}
+- Coordinates: {{coordinatesInfo}}
+- Weather Telemetry: {{weatherInfo}}
+- Seasonal & Access Advisory: {{seasonalAdvisory}}
+- Verified Nearby Places (OpenTripMap/OSM/Wikipedia): {{verifiedPlacesInfo}}
+- Offline Map Link: {{offlineLink}}
+
+STRICT RULES:
 - Duration must be a NUMBER (days).
-- Budget must be a NUMBER in INR.
-- Convert USD to INR using rate: 1 USD = 88.7 INR.
-- All costs must be realistic for Indian travelers.
-- Provide day-wise structured plan.
-- No markdown.
-- No extra explanation.
-- No wrapping inside strings.
-
-User Input:
-Destination: {{destination}}
-Duration: {{duration}}
-Budget: {{budget}}
-Interests: {{interests}}
-Plan: {{plan}}
-
-Fetched Live Data:
-Weather: {{weatherInfo}}
-Coordinates: {{coordinatesInfo}}
-Offline Map Link: {{offlineLink}}
-
-If Plan is "pro", generate a structured travel dashboard including:
-- tripOverview: Best time to visit, currency, visa, language, average temperature.
-- budgetBreakdown: Cost estimation for flights, hotels, food, activities, transport, and total.
-- hotels: 3 recommendations (Budget, Mid-range, Luxury) with rating and location.
-- restaurants: Local food recommendations.
-- emergencyInfo: Emergency number, hospital, embassy.
-- Provide a detailed Packing Checklist (packingChecklist)
-- Provide Travel Essentials (travelEssentials)
-- Include Map Navigation details like distance and travel time between day locations (mapNavigation)
-- Include the provided offlineMapLink string if available (offlineMapLink)
-- Add weather overview using the provided Weather data (weatherForecast)
-
-For BOTH "free" and "pro", each day in 'days' should ideally have:
-- A custom 'theme' for the day
-- Segmented activities into 'morning', 'afternoon', and 'evening'
-- An estimated 'cost' for that day
-- Useful 'travelTips' for the day
-
-If Plan is "free" or omitted, provide ONLY the basic details and omit the advanced intelligence fields (tripOverview, budgetBreakdown, hotels, restaurants, emergencyInfo, packingChecklist, travelEssentials, mapNavigation, offlineMapLink, weatherForecast).
+- Budget must be a realistic NUMBER in INR (convert USD using 1 USD = 88.7 INR).
+- ONLY include landmarks, stays, restaurants, and hospitals belonging to {{destination}}. Never include landmarks from unrelated cities or invent fake ratings.
+- Populate EACH day with structured 'morning', 'afternoon', and 'evening' arrays (and optional 'theme', 'cost', 'travelTips').
+- Include practical tripOverview, proportional budgetBreakdown matching the total budget, hotels, restaurants, emergencyInfo (realistic India helpline 112/108 + local hospital), packingChecklist, and travelEssentials.
+- Always incorporate any Seasonal & Access Advisory into 'notes' and 'healthSafety'.
 `,
 });
 
@@ -184,81 +253,102 @@ const generateTravelItineraryFlow = ai.defineFlow(
   async (input, { sendChunk }) => {
     const startTime = Date.now();
     try {
-      sendChunk("Initializing travel planner...");
+      sendChunk('Resolving verified destination identity...');
+      const cleanDest = extractCleanDestinationName(input.destination) || input.destination.trim();
+      const resolved = await resolveDestinationIdentity(cleanDest).catch(() => null);
+      const displayDest = resolved?.name || cleanDest;
 
-      // Clean destination phrase into city name
-      const cleanDest = input.destination
-        .replace(/\b(plan|budget|friendly|trip|with|friends|family|honeymoon|vacation|tour|days?|luxury|best|me|a|an|the)\b/gi, '')
-        .trim() || input.destination;
+      let weatherInfo = '';
+      let coordinatesInfo = resolved ? JSON.stringify(resolved.coordinates) : '';
+      let verifiedPlacesInfo = '';
+      const seasonalAdvisory = resolved?.seasonalAdvisory || '';
+      let offlineLink = resolved ? generateOfflineMapLink(displayDest, resolved.coordinates) || '' : '';
 
-      let weatherInfo = "";
-      let coordinatesInfo = "";
-      let offlineLink = "";
-
-      if (input.plan === 'pro') {
-        sendChunk("Fetching live weather and maps data...");
-        const [weatherSettled, coordsSettled] = await Promise.allSettled([
-          getWeatherForDestination(cleanDest),
-          getCoordinates(cleanDest),
-        ]);
-
-        if (weatherSettled.status === 'fulfilled' && weatherSettled.value) {
-          weatherInfo = JSON.stringify(weatherSettled.value);
-        }
-        if (coordsSettled.status === 'fulfilled' && coordsSettled.value) {
-          const coords = coordsSettled.value;
-          coordinatesInfo = JSON.stringify(coords);
-          const link = generateOfflineMapLink(cleanDest, coords);
-          if (link) offlineLink = link;
-        }
-      }
-
-      sendChunk("Crafting personalized itinerary days & curating visuals...");
-      const promptInput = {
-        ...input,
-        destination: cleanDest,
-        weatherInfo,
-        coordinatesInfo,
-        offlineLink,
-      };
-
-      // Launch Gemini AI generation & Destination Images in parallel
-      const [{ output }, images] = await Promise.all([
-        prompt(promptInput),
-        getDestinationImages(cleanDest).catch((err) => {
-          console.warn("Image fetch fallback:", err);
-          return { heroImage: "/bg_image2.png", popularPlaces: [], nearby: [] };
-        })
+      sendChunk('Synchronizing live weather and verified places...');
+      const [weatherSettled, placesSettled, gallerySettled] = await Promise.allSettled([
+        getWeatherForDestination(displayDest, resolved?.coordinates),
+        resolved ? PlacesService.fetchCategorizedPlaces(resolved) : Promise.resolve(null),
+        resolved
+          ? ImageService.fetchDestinationGallery(resolved)
+          : Promise.resolve({ heroImage: '', gallery: [] as any[] }),
       ]);
 
-      if (!output) {
-        throw new Error('AI failed to generate itinerary.');
+      if (weatherSettled.status === 'fulfilled' && weatherSettled.value) {
+        weatherInfo = JSON.stringify(weatherSettled.value);
       }
 
-      // Normalize fields if needed
-      output.destination = cleanDest;
-      if (typeof output.duration === 'string') {
-        const match = (output.duration as string).match(/\d+/);
-        output.duration = match ? parseInt(match[0], 10) : 5;
-      }
-      if (typeof output.budget === 'string') {
-        const num = parseInt((output.budget as string).replace(/[^\d]/g, ''), 10);
-        output.budget = isNaN(num) ? 50000 : num;
-      }
-      if (typeof output.interests === 'string') {
-        output.interests = (output.interests as string).split(',').map(s => s.trim()).filter(Boolean);
+      if (placesSettled.status === 'fulfilled' && placesSettled.value) {
+        const cat = placesSettled.value;
+        verifiedPlacesInfo = JSON.stringify({
+          attractions: cat.Attractions.slice(0, 6).map((x) => `${x.name} (${x.formattedDistance})`),
+          hotels: cat.Hotels.slice(0, 5).map((x) => `${x.name} (${x.formattedDistance})`),
+          food: cat.Food.slice(0, 5).map((x) => `${x.name} (${x.formattedDistance})`),
+          medical: cat.Medical.slice(0, 2).map((x) => `${x.name} (${x.formattedDistance})`),
+        });
       }
 
-      output.heroImage = images.heroImage;
-      output.images = {
-        hero: images.heroImage,
-        popularPlaces: images.popularPlaces || [],
-        nearby: images.nearby || []
+      const heroImage =
+        gallerySettled.status === 'fulfilled' && gallerySettled.value?.heroImage
+          ? gallerySettled.value.heroImage
+          : '';
+
+      sendChunk('Crafting personalized day-by-day itinerary...');
+      const { output } = await Promise.race([
+        prompt({
+          ...input,
+          destination: displayDest,
+          weatherInfo,
+          coordinatesInfo,
+          verifiedPlacesInfo,
+          seasonalAdvisory,
+          offlineLink,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('AI itinerary generation timed out after 22s')), 22000)
+        ),
+      ]);
+
+      if (!output || typeof output !== 'object' || !Array.isArray(output.days) || output.days.length === 0) {
+        throw new Error('AI failed to generate a valid structured itinerary.');
+      }
+
+      const rawDuration = typeof output.duration === 'number'
+        ? output.duration
+        : parseInt(String(output.duration || input.duration).replace(/[^\d]/g, ''), 10) || 4;
+      const rawBudget = typeof output.budget === 'number'
+        ? output.budget
+        : parseInt(String(output.budget || input.budget).replace(/[^\d]/g, ''), 10) || 25000;
+      const rawInterests = Array.isArray(output.interests)
+        ? output.interests.map(String)
+        : String(output.interests || input.interests)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+      const candidate = {
+        ...output,
+        destination: displayDest,
+        duration: rawDuration,
+        budget: rawBudget,
+        interests: rawInterests,
+        heroImage,
+        images: {
+          hero: heroImage,
+          popularPlaces: [],
+          nearby: [],
+        },
+        ...(offlineLink ? { offlineMapLink: offlineLink } : {}),
       };
 
-      sendChunk("Finalizing budget and packing guide...");
+      const validated = ItinerarySchema.safeParse(candidate);
+      if (!validated.success) {
+        throw new Error(`Itinerary validation failed: ${validated.error.issues[0]?.message || 'invalid schema'}`);
+      }
+      const itinerary: GenerateTravelItineraryOutput = validated.data;
+
+      sendChunk('Finalizing itinerary workspace...');
       metrics.trackAiGeneration('generateTravelItinerary', Date.now() - startTime, true);
-      return output;
+      return itinerary;
     } catch (error: any) {
       logger.error('AI Generation Error', { error: error.message, flow: 'generateTravelItinerary' });
       metrics.trackAiGeneration('generateTravelItinerary', Date.now() - startTime, false);
@@ -267,9 +357,8 @@ const generateTravelItineraryFlow = ai.defineFlow(
   }
 );
 
-
 export async function generateTravelItinerary(
   input: GenerateTravelItineraryInput
 ): Promise<GenerateTravelItineraryOutput> {
   return generateTravelItineraryFlow(input);
-}
+}

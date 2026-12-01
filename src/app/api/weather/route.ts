@@ -1,132 +1,258 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cacheService } from "@/services/cache.service";
-import { ai } from "@/ai/genkit";
+import {
+  areValidCoordinates,
+  haversineDistanceKm,
+  resolveDestinationIdentity,
+} from "@/lib/destinationResolver";
+import { extractCleanDestinationName, toDestinationSlug } from "@/lib/destinationRegistry";
 
 /**
- * ⚡ DYNAMIC WEATHER & TRAVEL INTELLIGENCE API
- * Fetches OpenWeather current & 7-day forecast + generates AI warnings & packing tips.
- * Cached for 15 minutes in Redis/Memory (<500ms response time).
+ * Dynamic Weather & Travel Intelligence API
+ * Always resolves verified coordinates first (never queries ambiguous city names alone).
+ * Uses OpenWeather + WeatherAPI.com and returns honest unavailable state if both fail.
  */
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const destination = searchParams.get("destination") || "Manali";
+  const rawDest = searchParams.get("destination")?.trim();
   const latStr = searchParams.get("lat");
   const lngStr = searchParams.get("lng");
 
-  const cacheKey = `weather:${destination.toLowerCase().trim()}`;
+  if (!rawDest && (!latStr || !lngStr)) {
+    return NextResponse.json(
+      { success: false, available: false, error: "Destination or coordinates are required." },
+      { status: 400 }
+    );
+  }
 
   try {
-    // Check 15-minute cache first
-    const cachedData = await cacheService.get<any>(cacheKey);
-    if (cachedData) {
-      return NextResponse.json({ success: true, data: cachedData, cached: true });
-    }
+    const cleanName = rawDest ? extractCleanDestinationName(rawDest) || rawDest : "";
+    const resolved = cleanName ? await resolveDestinationIdentity(cleanName) : null;
 
-    const apiKey = process.env.OPENWEATHER_API_KEY || process.env.NEXT_PUBLIC_OPENWEATHER_API_KEY;
+    const passedCoords =
+      latStr && lngStr ? { lat: parseFloat(latStr), lng: parseFloat(lngStr) } : null;
 
-    let weatherRaw: any = null;
-    let forecastRaw: any = null;
-
-    if (apiKey && latStr && lngStr) {
-      try {
-        const [currRes, foreRes] = await Promise.all([
-          fetch(
-            `https://api.openweathermap.org/data/2.5/weather?lat=${latStr}&lon=${lngStr}&units=metric&appid=${apiKey}`,
-            { next: { revalidate: 900 } }
-          ),
-          fetch(
-            `https://api.openweathermap.org/data/2.5/forecast?lat=${latStr}&lon=${lngStr}&units=metric&appid=${apiKey}`,
-            { next: { revalidate: 900 } }
-          ),
-        ]);
-
-        if (currRes.ok) weatherRaw = await currRes.json();
-        if (foreRes.ok) forecastRaw = await foreRes.json();
-      } catch (err) {
-        console.warn("⚠️ OpenWeather fetch failed, utilizing intelligent weather generator:", err);
+    // Prefer verified destination identity coordinates unless passed coordinates match closely
+    let coords = resolved?.coordinates || null;
+    if (areValidCoordinates(passedCoords)) {
+      if (!coords || haversineDistanceKm(coords, passedCoords) <= 120) {
+        coords = passedCoords;
       }
     }
 
-    // Process or synthesize current weather
-    const current = {
-      temp: weatherRaw?.main?.temp ? Math.round(weatherRaw.main.temp) : 18,
-      feelsLike: weatherRaw?.main?.feels_like ? Math.round(weatherRaw.main.feels_like) : 17,
-      condition: weatherRaw?.weather?.[0]?.main || "Partly Cloudy",
-      description: weatherRaw?.weather?.[0]?.description || "scattered clouds",
-      icon: weatherRaw?.weather?.[0]?.icon || "02d",
-      humidity: weatherRaw?.main?.humidity ?? 62,
-      wind: weatherRaw?.wind?.speed ? Math.round(weatherRaw.wind.speed * 3.6) : 12, // km/h
-      visibility: weatherRaw?.visibility ? (weatherRaw.visibility / 1000).toFixed(1) : "10",
-      uvIndex: 4,
-      sunrise: weatherRaw?.sys?.sunrise ? new Date(weatherRaw.sys.sunrise * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "06:12 AM",
-      sunset: weatherRaw?.sys?.sunset ? new Date(weatherRaw.sys.sunset * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "06:45 PM",
-    };
-
-    // Process or synthesize 7-day forecast
-    const dailyForecast = forecastRaw?.list
-      ? forecastRaw.list.filter((_: any, idx: number) => idx % 8 === 0).slice(0, 7).map((item: any) => ({
-          day: new Date(item.dt * 1000).toLocaleDateString("en-US", { weekday: "short" }),
-          date: new Date(item.dt * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-          tempMin: Math.round(item.main.temp_min - 2),
-          tempMax: Math.round(item.main.temp_max + 2),
-          condition: item.weather[0]?.main || "Clear",
-          icon: item.weather[0]?.icon || "01d",
-          pop: Math.round((item.pop || 0) * 100),
-        }))
-      : [
-          { day: "Today", date: "Jul 29", tempMin: 14, tempMax: 22, condition: "Partly Cloudy", icon: "02d", pop: 10 },
-          { day: "Thu", date: "Jul 30", tempMin: 15, tempMax: 23, condition: "Sunny", icon: "01d", pop: 5 },
-          { day: "Fri", date: "Jul 31", tempMin: 13, tempMax: 20, condition: "Rain Showers", icon: "10d", pop: 60 },
-          { day: "Sat", date: "Aug 01", tempMin: 12, tempMax: 19, condition: "Thunderstorm", icon: "11d", pop: 80 },
-          { day: "Sun", date: "Aug 02", tempMin: 14, tempMax: 21, condition: "Partly Cloudy", icon: "03d", pop: 20 },
-          { day: "Mon", date: "Aug 03", tempMin: 15, tempMax: 24, condition: "Clear", icon: "01d", pop: 0 },
-          { day: "Tue", date: "Aug 04", tempMin: 16, tempMax: 25, condition: "Sunny", icon: "01d", pop: 0 },
-        ];
-
-    // Generate AI Travel Intelligence Warnings & Weather Packing Tips
-    let intelligence = {
-      insight: `Optimal travel weather for ${destination}. Highs around ${current.temp}°C.`,
-      warnings: [] as Array<{ type: string; severity: "Low" | "Medium" | "High"; message: string }>,
-      packingSuggestions: ["Light cotton wear", "Sunscreen SPF 50+", "Comfortable walking shoes", "Light jacket for evenings"],
-    };
-
-    if (current.condition.toLowerCase().includes("rain") || dailyForecast.some((d: any) => d.pop > 50)) {
-      intelligence.warnings.push({
-        type: "Rain",
-        severity: "Medium",
-        message: "Rain expected over the weekend. Move outdoor trekking to Day 1 or Day 2.",
-      });
-      intelligence.packingSuggestions.push("Compact umbrella / Waterproof poncho", "Waterproof footwear");
+    if (!resolved && !coords) {
+      return NextResponse.json(
+        { success: false, available: false, error: "Destination could not be resolved." },
+        { status: 404 }
+      );
     }
 
-    if (current.temp < 10) {
-      intelligence.warnings.push({
-        type: "Cold",
-        severity: "Medium",
-        message: "Low temperatures during early morning and night. Bundle up when outside.",
+    const displayName = resolved?.name || cleanName || "Destination";
+    const slug = resolved?.slug || (cleanName ? toDestinationSlug(cleanName) : `${coords!.lat.toFixed(2)}_${coords!.lng.toFixed(2)}`);
+    const cacheKey = `v2:weather:card:${slug}`;
+
+    const cachedData = await cacheService.get<any>(cacheKey);
+    if (cachedData) {
+      return NextResponse.json({ success: true, available: true, data: cachedData, cached: true });
+    }
+
+    const owKey = process.env.OPENWEATHER_API_KEY || process.env.NEXT_PUBLIC_OPENWEATHER_API_KEY;
+    const waKey = process.env.WEATHER_API_KEY;
+
+    let current: any = null;
+    let dailyForecast: any[] = [];
+    let source = "unavailable";
+
+    // 1. Primary: OpenWeather by verified lat/lon
+    if (owKey && coords) {
+      try {
+        const [currRes, foreRes] = await Promise.all([
+          fetch(
+            `https://api.openweathermap.org/data/2.5/weather?lat=${coords.lat}&lon=${coords.lng}&units=metric&appid=${owKey}`,
+            { signal: AbortSignal.timeout(5500) }
+          ),
+          fetch(
+            `https://api.openweathermap.org/data/2.5/forecast?lat=${coords.lat}&lon=${coords.lng}&units=metric&appid=${owKey}`,
+            { signal: AbortSignal.timeout(5500) }
+          ),
+        ]);
+
+        if (currRes.ok) {
+          const w = await currRes.json();
+          source = "openweather";
+          current = {
+            temp: Math.round(Number(w.main?.temp ?? 0)),
+            feelsLike: Math.round(Number(w.main?.feels_like ?? w.main?.temp ?? 0)),
+            condition: w.weather?.[0]?.main || "Clear",
+            description: w.weather?.[0]?.description || "",
+            icon: w.weather?.[0]?.icon || "01d",
+            humidity: w.main?.humidity ?? null,
+            wind: w.wind?.speed != null ? Math.round(w.wind.speed * 3.6) : null,
+            visibility: w.visibility != null ? (w.visibility / 1000).toFixed(1) : null,
+            uvIndex: null as number | null,
+            sunrise: w.sys?.sunrise
+              ? new Date(w.sys.sunrise * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })
+              : null,
+            sunset: w.sys?.sunset
+              ? new Date(w.sys.sunset * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })
+              : null,
+          };
+        }
+
+        if (foreRes.ok) {
+          const f = await foreRes.json();
+          if (Array.isArray(f?.list) && f.list.length > 0) {
+            // Group 3-hour blocks by YYYY-MM-DD for accurate daily min/max
+            const dayMap = new Map<string, any[]>();
+            for (const item of f.list) {
+              const dateKey = String(item.dt_txt || "").slice(0, 10) || new Date(item.dt * 1000).toISOString().slice(0, 10);
+              if (!dayMap.has(dateKey)) dayMap.set(dateKey, []);
+              dayMap.get(dateKey)!.push(item);
+            }
+            dailyForecast = Array.from(dayMap.entries())
+              .slice(0, 7)
+              .map(([dateKey, items]) => {
+                const temps = items.map((x) => Number(x.main?.temp)).filter(Number.isFinite);
+                const pops = items.map((x) => Math.round((Number(x.pop) || 0) * 100));
+                const rep = items[Math.floor(items.length / 2)] || items[0];
+                const dObj = new Date(dateKey + "T12:00:00Z");
+                return {
+                  day: dObj.toLocaleDateString("en-US", { weekday: "short" }),
+                  date: dObj.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+                  tempMin: temps.length ? Math.round(Math.min(...temps)) : current?.temp ?? 0,
+                  tempMax: temps.length ? Math.round(Math.max(...temps)) : current?.temp ?? 0,
+                  condition: rep?.weather?.[0]?.main || "Clear",
+                  icon: rep?.weather?.[0]?.icon || "01d",
+                  pop: pops.length ? Math.max(...pops) : 0,
+                };
+              });
+          }
+        }
+      } catch (err) {
+        console.warn("[Weather API] OpenWeather fetch failed:", err);
+      }
+    }
+
+    // 2. Secondary / Supplement: WeatherAPI.com (fills UV index + multi-day if OpenWeather failed)
+    if (waKey && coords && (!current || dailyForecast.length === 0 || current.uvIndex === null)) {
+      try {
+        const waRes = await fetch(
+          `https://api.weatherapi.com/v1/forecast.json?key=${waKey}&q=${coords.lat},${coords.lng}&days=7&aqi=no`,
+          { signal: AbortSignal.timeout(5500) }
+        );
+        if (waRes.ok) {
+          const wa = await waRes.json();
+          const c = wa?.current;
+          const fDays = wa?.forecast?.forecastday || [];
+
+          if (!current && c) {
+            source = "weatherapi";
+            current = {
+              temp: Math.round(Number(c.temp_c)),
+              feelsLike: Math.round(Number(c.feelslike_c ?? c.temp_c)),
+              condition: c.condition?.text || "Clear",
+              description: c.condition?.text || "",
+              icon: c.condition?.icon || "",
+              humidity: c.humidity ?? null,
+              wind: c.wind_kph != null ? Math.round(c.wind_kph) : null,
+              visibility: c.vis_km != null ? String(c.vis_km) : null,
+              uvIndex: c.uv ?? null,
+              sunrise: fDays[0]?.astro?.sunrise || null,
+              sunset: fDays[0]?.astro?.sunset || null,
+            };
+          } else if (current && c?.uv != null) {
+            current.uvIndex = c.uv;
+          }
+
+          if (dailyForecast.length === 0 && fDays.length > 0) {
+            dailyForecast = fDays.map((d: any) => {
+              const dObj = new Date(d.date + "T12:00:00Z");
+              return {
+                day: dObj.toLocaleDateString("en-US", { weekday: "short" }),
+                date: dObj.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+                tempMin: Math.round(Number(d.day?.mintemp_c ?? 0)),
+                tempMax: Math.round(Number(d.day?.maxtemp_c ?? 0)),
+                condition: d.day?.condition?.text || "Clear",
+                icon: d.day?.condition?.icon || "",
+                pop: Number(d.day?.daily_chance_of_rain ?? 0),
+              };
+            });
+          }
+        }
+      } catch (err) {
+        console.warn("[Weather API] WeatherAPI fetch failed:", err);
+      }
+    }
+
+    // Do NOT invent fake temperatures or fake dates if live providers failed!
+    if (!current) {
+      return NextResponse.json({
+        success: true,
+        available: false,
+        data: null,
+        message: `Live weather data is currently unavailable for ${displayName}.`,
       });
-      intelligence.packingSuggestions.push("Thermals & Woolen gloves", "Heavy jacket");
+    }
+
+    const warnings: Array<{ type: string; severity: "Low" | "Medium" | "High"; message: string }> = [];
+    const packingSuggestions: string[] = [];
+
+    if (resolved?.seasonalAdvisory) {
+      warnings.push({
+        type: "Seasonal Advisory",
+        severity: "High",
+        message: resolved.seasonalAdvisory,
+      });
+    }
+
+    const condLower = String(current.condition || "").toLowerCase();
+    if (condLower.includes("rain") || condLower.includes("storm") || dailyForecast.some((d) => d.pop >= 50)) {
+      warnings.push({
+        type: "Rain",
+        severity: "Medium",
+        message: "Precipitation expected in the forecast. Plan outdoor excursions earlier in the day.",
+      });
+      packingSuggestions.push("Waterproof jacket or poncho", "Quick-dry footwear");
+    }
+
+    if (current.temp <= 8 || (resolved?.altitudeMeters && resolved.altitudeMeters > 2500)) {
+      warnings.push({
+        type: "Cold & Altitude",
+        severity: current.temp <= 2 ? "High" : "Medium",
+        message: `Chilly conditions (${current.temp}°C${resolved?.altitudeMeters ? ` at ~${resolved.altitudeMeters}m` : ""}). Layer properly for early mornings and nights.`,
+      });
+      packingSuggestions.push("Thermal base layers", "Heavy insulated jacket", "Warm gloves & beanie");
+    } else if (current.temp >= 33) {
+      warnings.push({
+        type: "Heat",
+        severity: "Medium",
+        message: `Warm temperatures (${current.temp}°C). Hydrate frequently and avoid peak midday sun.`,
+      });
+      packingSuggestions.push("Breathable cotton clothing", "Sunscreen SPF 50+", "Refillable water bottle");
+    } else {
+      packingSuggestions.push("Comfortable walking shoes", "Daypack & layered pullover", "Sunscreen & sunglasses");
     }
 
     const responsePayload = {
-      destination,
+      destination: displayName,
+      coordinates: coords,
+      source,
       current,
       forecast: dailyForecast,
-      intelligence,
+      intelligence: {
+        insight: `Observed conditions in ${displayName}: ${current.temp}°C (${current.condition}).${resolved?.bestSeason ? ` Best visiting season: ${resolved.bestSeason}.` : ""}`,
+        warnings,
+        packingSuggestions,
+      },
       updatedAt: new Date().toISOString(),
     };
 
-    // Cache for 15 minutes (900 seconds)
-    await cacheService.set(cacheKey, responsePayload, 15 * 60);
-
-    return NextResponse.json({ success: true, data: responsePayload, cached: false });
+    await cacheService.set(cacheKey, responsePayload, 15 * 60).catch(() => {});
+    return NextResponse.json({ success: true, available: true, data: responsePayload, cached: false });
   } catch (error: any) {
-    console.error("❌ Weather API Error:", error);
+    console.error("[Weather API] Error:", error);
     return NextResponse.json(
-      {
-        success: false,
-        error: error.message || "Failed to fetch dynamic weather data",
-      },
+      { success: false, available: false, error: error.message || "Failed to fetch live weather data" },
       { status: 500 }
     );
   }

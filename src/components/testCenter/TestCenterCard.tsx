@@ -52,9 +52,9 @@ export const TestCenterCard: React.FC<TestCenterCardProps> = ({
       );
     } else if (!result.configured) {
       statusBadge = (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full bg-rose-50 text-rose-700 border border-rose-200">
-          <XCircle className="w-3.5 h-3.5 text-rose-600" />
-          Missing Keys
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full bg-slate-100 text-slate-700 border border-slate-300">
+          <AlertCircle className="w-3.5 h-3.5 text-slate-500" />
+          Not Configured
         </span>
       );
     } else {
@@ -96,7 +96,7 @@ export const TestCenterCard: React.FC<TestCenterCardProps> = ({
           <div className="flex flex-wrap gap-1.5 pt-0.5">
             {service.envVars.length > 0 ? (
               service.envVars.map((env) => {
-                const matched = result?.envStatus.find((e) => e.name === env);
+                const matched = result?.envStatus?.find((e) => e.name === env);
                 const isConfigured = matched?.configured ?? false;
                 return (
                   <span

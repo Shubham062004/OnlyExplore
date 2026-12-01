@@ -18,13 +18,11 @@ import {
   Activity, HelpCircle, AlertCircle, Sparkles, Moon
 } from "lucide-react";
 import { formatAltitude, getTemperatureRange, formatLocation } from "@/lib/destinations";
+import { getDestinationUrl } from "@/lib/destinationRegistry";
 import { ExplorerPoint } from "@/lib/explorer";
 import { safeImageResolver } from "@/lib/imageUtils";
 import { InteractiveSmartMap } from "@/components/ui/InteractiveSmartMap";
 import { useAuthIntent } from "@/components/auth";
-
-// Curated fallback image for when image loading fails — never show blank cards
-const IMAGE_FALLBACK = "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=800&auto=format&fit=crop";
 
 export function DestinationSkeleton() {
   return (
@@ -58,7 +56,7 @@ export function QuickFacts({ facts, destination }: { facts: any; destination: st
     {
       icon: <Calendar className="w-7 h-7 text-orange-500/90 stroke-[1.5]" />,
       label: "Best Time",
-      value: facts.bestTime || "Oct - Mar",
+      value: facts.bestTime || "Check seasonal advisory",
     },
     {
       icon: <Thermometer className="w-7 h-7 text-red-500/90 stroke-[1.5]" />,
@@ -70,26 +68,42 @@ export function QuickFacts({ facts, destination }: { facts: any; destination: st
       label: "Location",
       value: locationStr,
     },
-    {
-      icon: <ShieldCheck className="w-7 h-7 text-emerald-500/90 stroke-[1.5]" />,
-      label: "Safety Index",
-      value: facts.safetyIndex || "92 / 100 (Safe)",
-    },
-    {
-      icon: <Wifi className="w-7 h-7 text-sky-500/90 stroke-[1.5]" />,
-      label: "Internet Speed",
-      value: facts.internetQuality || "5G / High Speed",
-    },
-    {
-      icon: <Wind className="w-7 h-7 text-amber-500/90 stroke-[1.5]" />,
-      label: "Air Quality (AQI)",
-      value: facts.aqi || "42 (Good Air)",
-    },
-    {
-      icon: <Wallet className="w-7 h-7 text-purple-500/90 stroke-[1.5]" />,
-      label: "Currency / Language",
-      value: facts.currency || "INR (₹) / Hindi, Eng",
-    },
+    ...(facts.safetyIndex
+      ? [
+          {
+            icon: <ShieldCheck className="w-7 h-7 text-emerald-500/90 stroke-[1.5]" />,
+            label: "Safety Index",
+            value: facts.safetyIndex,
+          },
+        ]
+      : []),
+    ...(facts.internetQuality
+      ? [
+          {
+            icon: <Wifi className="w-7 h-7 text-sky-500/90 stroke-[1.5]" />,
+            label: "Internet",
+            value: facts.internetQuality,
+          },
+        ]
+      : []),
+    ...(facts.aqi
+      ? [
+          {
+            icon: <Wind className="w-7 h-7 text-amber-500/90 stroke-[1.5]" />,
+            label: "Air Quality",
+            value: facts.aqi,
+          },
+        ]
+      : []),
+    ...(facts.currency
+      ? [
+          {
+            icon: <Wallet className="w-7 h-7 text-purple-500/90 stroke-[1.5]" />,
+            label: "Currency / Language",
+            value: facts.currency,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -122,11 +136,13 @@ export function QuickFacts({ facts, destination }: { facts: any; destination: st
 export const MapExplorer = memo(function MapExplorer({ 
   points, 
   destination,
+  center,
   activeIndex,
   onIndexChange
 }: { 
   points: ExplorerPoint[]; 
   destination: string;
+  center?: { lat: number; lng: number };
   activeIndex: number;
   onIndexChange: (idx: number) => void;
 }) {
@@ -143,7 +159,7 @@ export const MapExplorer = memo(function MapExplorer({
   const mappedMarkers = points.map((p) => ({
     id: p.id,
     name: p.name,
-    category: (p.type === "stay" ? "Hotels" : p.type === "activity" ? "Attractions" : "Attractions") as any,
+    category: (p.type === "stay" ? "Hotels" : "Attractions") as any,
     subCategory: p.category,
     rating: p.rating,
     distance: p.duration,
@@ -164,12 +180,12 @@ export const MapExplorer = memo(function MapExplorer({
             Navigate <span className="text-primary">{destination}</span> Like a Local
           </h3>
           <p className="text-muted-foreground font-medium text-lg">
-            An interactive explorer syncing 10 marker categories, hotels, food, rentals, medical, safety & route planning in {destination}.
+            An interactive explorer syncing 9 verified categories — attractions, stays, dining, hospitals, police, ATMs, fuel stations, shopping, and transport in {destination}.
           </p>
         </div>
       </div>
 
-      <InteractiveSmartMap destination={destination} initialMarkers={mappedMarkers} />
+      <InteractiveSmartMap destination={destination} initialMarkers={mappedMarkers} center={center || null} />
     </div>
   );
 });
@@ -306,13 +322,15 @@ export const PlaceCard = memo(function PlaceCard({
       onClick={onClick}
     >
       {/* Image Area - 16:10 Ratio */}
-      <div className="relative aspect-[16/10] overflow-hidden">
-        <img
-          src={safeImageResolver(place.image, `${place.name} ${destination}`)}
-          alt={place.name}
-          className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-          onError={(e) => { e.currentTarget.src = IMAGE_FALLBACK; }}
-        />
+      <div className="relative aspect-[16/10] overflow-hidden bg-gradient-to-br from-slate-800 via-violet-950 to-slate-900">
+        {safeImageResolver(place.image, `${place.name} ${destination}`) && (
+          <img
+            src={safeImageResolver(place.image, `${place.name} ${destination}`)}
+            alt={place.name}
+            className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
+            onError={(e) => { e.currentTarget.style.display = "none"; }}
+          />
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent" />
         
         {/* Top Badges */}
@@ -320,9 +338,11 @@ export const PlaceCard = memo(function PlaceCard({
           <div className="bg-white/10 backdrop-blur-md border border-white/20 text-white px-3 py-1 rounded-full text-[9px] font-black uppercase tracking-widest shadow-xl">
              {place.category}
           </div>
-          <div className="flex items-center gap-1 bg-primary text-white px-2 py-0.5 rounded-lg text-[9px] font-black shadow-lg">
-             <Star className="w-3 h-3 fill-current" /> {place.rating?.toFixed(1) || '4.5'}
-          </div>
+          {typeof place.rating === "number" && place.rating > 0 && (
+            <div className="flex items-center gap-1 bg-primary text-white px-2 py-0.5 rounded-lg text-[9px] font-black shadow-lg">
+               <Star className="w-3 h-3 fill-current" /> {place.rating.toFixed(1)}
+            </div>
+          )}
         </div>
 
         {/* Overlay Content */}
@@ -554,13 +574,15 @@ const ActivityCard = memo(({
       onClick={() => onViewDetails?.(activity)}
     >
       {/* Image Area - 16:10 Ratio */}
-      <div className="relative aspect-[16/10] w-full overflow-hidden">
-        <img
-          src={safeImageResolver(activity.image, `${activity.name} ${destination}`)}
-          alt={activity.name}
-          className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-          onError={(e) => { e.currentTarget.src = IMAGE_FALLBACK; }}
-        />
+      <div className="relative aspect-[16/10] w-full overflow-hidden bg-gradient-to-br from-slate-800 via-violet-950 to-slate-900">
+        {safeImageResolver(activity.image, `${activity.name} ${destination}`) && (
+          <img
+            src={safeImageResolver(activity.image, `${activity.name} ${destination}`)}
+            alt={activity.name}
+            className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
+            onError={(e) => { e.currentTarget.style.display = "none"; }}
+          />
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
         
         {/* Top Badges */}
@@ -581,9 +603,11 @@ const ActivityCard = memo(({
                 {activity.name}
               </h4>
            </div>
-           <div className="flex items-center gap-1 bg-primary text-white px-2 py-0.5 rounded-lg text-[9px] font-black shadow-lg">
-             <Star className="w-3 h-3 fill-current" /> {activity.rating || '4.8'}
-           </div>
+           {typeof activity.rating === "number" && activity.rating > 0 && (
+             <div className="flex items-center gap-1 bg-primary text-white px-2 py-0.5 rounded-lg text-[9px] font-black shadow-lg">
+               <Star className="w-3 h-3 fill-current" /> {activity.rating}
+             </div>
+           )}
         </div>
       </div>
 
@@ -763,13 +787,15 @@ const StayCard = memo(({
       onClick={() => onViewDetails?.(hotel)}
     >
       {/* Image Area - 16:10 Ratio */}
-      <div className="relative aspect-[16/10] w-full overflow-hidden">
-        <img
-          src={safeImageResolver(hotel.image, `${hotel.name} ${destination}`)}
-          alt={hotel.name}
-          className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-          onError={(e) => { e.currentTarget.src = IMAGE_FALLBACK; }}
-        />
+      <div className="relative aspect-[16/10] w-full overflow-hidden bg-gradient-to-br from-slate-800 via-violet-950 to-slate-900">
+        {safeImageResolver(hotel.image, `${hotel.name} ${destination}`) && (
+          <img
+            src={safeImageResolver(hotel.image, `${hotel.name} ${destination}`)}
+            alt={hotel.name}
+            className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
+            onError={(e) => { e.currentTarget.style.display = "none"; }}
+          />
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
         
         {/* Badges */}
@@ -779,11 +805,13 @@ const StayCard = memo(({
            </div>
         </div>
 
-        <div className="absolute top-4 right-4 flex flex-col items-end gap-2">
-           <div className="flex items-center gap-1 bg-emerald-500 text-white px-2 py-0.5 rounded-lg text-[9px] font-black shadow-lg">
-             <Star className="w-3 h-3 fill-current" /> {hotel.rating?.toFixed(1) || '4.8'}
-           </div>
-        </div>
+        {typeof hotel.rating === "number" && hotel.rating > 0 && (
+          <div className="absolute top-4 right-4 flex flex-col items-end gap-2">
+             <div className="flex items-center gap-1 bg-emerald-500 text-white px-2 py-0.5 rounded-lg text-[9px] font-black shadow-lg">
+               <Star className="w-3 h-3 fill-current" /> {hotel.rating.toFixed(1)}
+             </div>
+          </div>
+        )}
 
         <div className="absolute bottom-4 left-5 right-5 space-y-0.5">
            <div className="flex items-center gap-1 text-white/70">
@@ -1111,13 +1139,15 @@ export function RentalsSection({ rentals, onViewDetails }: { rentals: any[]; onV
             onClick={() => onViewDetails?.(rental)}
             className="group relative flex-none w-[300px] sm:w-[350px] bg-card border border-border/50 rounded-[3rem] overflow-hidden transition-all duration-500 hover:shadow-2xl shadow-xl shadow-black/5 flex flex-col h-full cursor-pointer"
           >
-            <div className="h-44 relative overflow-hidden bg-muted">
-              <img
-                src={safeImageResolver(rental.image, `${rental.name} ${rental.type}`)}
-                alt={rental.name}
-                className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
-                onError={(e) => { e.currentTarget.src = IMAGE_FALLBACK; }}
-              />
+            <div className="h-44 relative overflow-hidden bg-gradient-to-br from-slate-800 via-violet-950 to-slate-900">
+              {safeImageResolver(rental.image, `${rental.name} ${rental.type}`) && (
+                <img
+                  src={safeImageResolver(rental.image, `${rental.name} ${rental.type}`)}
+                  alt={rental.name}
+                  className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
+                  onError={(e) => { e.currentTarget.style.display = "none"; }}
+                />
+              )}
               <div className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent opacity-60" />
               <div className="absolute top-4 left-4">
                  <div className="bg-white/10 backdrop-blur-md border border-white/20 text-white px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-widest">
@@ -1129,9 +1159,11 @@ export function RentalsSection({ rentals, onViewDetails }: { rentals: any[]; onV
                     <MapPin className="w-3.5 h-3.5" />
                     <span className="text-[10px] font-black uppercase tracking-widest">{rental.location || 'Local'}</span>
                  </div>
-                 <div className="flex items-center gap-1 bg-emerald-500 text-white px-2 py-0.5 rounded-lg text-[9px] font-black">
-                    <Star className="w-3 h-3 fill-current" /> {rental.rating?.toFixed(1) || '4.5'}
-                 </div>
+                 {typeof rental.rating === "number" && rental.rating > 0 && (
+                   <div className="flex items-center gap-1 bg-emerald-500 text-white px-2 py-0.5 rounded-lg text-[9px] font-black">
+                      <Star className="w-3 h-3 fill-current" /> {rental.rating.toFixed(1)}
+                   </div>
+                 )}
               </div>
             </div>
 
@@ -1167,13 +1199,15 @@ function DestinationCard({ data, onClick }: { data: any, onClick: () => void }) 
       onClick={onClick}
       className="group relative flex-none w-[300px] sm:w-[380px] bg-card border border-border/50 rounded-[3.5rem] overflow-hidden transition-all duration-700 hover:shadow-2xl shadow-xl shadow-black/5 flex flex-col h-full cursor-pointer"
     >
-      <div className="h-56 relative overflow-hidden bg-muted">
-        <img
-          src={safeImageResolver(data.image, data.imageQuery || data.name)}
-          alt={data.name}
-          className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
-          onError={(e) => { e.currentTarget.src = IMAGE_FALLBACK; }}
-        />
+      <div className="h-56 relative overflow-hidden bg-gradient-to-br from-slate-800 via-violet-950 to-slate-900">
+        {safeImageResolver(data.image, data.imageQuery || data.name) && (
+          <img
+            src={safeImageResolver(data.image, data.imageQuery || data.name)}
+            alt={data.name}
+            className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110"
+            onError={(e) => { e.currentTarget.style.display = "none"; }}
+          />
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent" />
         
         {/* Category Tag */}
@@ -1240,8 +1274,7 @@ export function BeyondTheHorizon({
   const router = useRouter();
 
   const handleNavigate = (name: string) => {
-    const slug = name.toLowerCase().replace(/\s+/g, '-');
-    router.push(`/destination/${slug}`);
+    router.push(getDestinationUrl(name));
   };
 
   return (

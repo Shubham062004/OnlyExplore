@@ -27,7 +27,7 @@ export async function sendEmail({ to, subject, html }: EmailPayload) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from: "OnlyExplore <noreply@onlyexplore.app>", // Update with verified domain later
+        from: "OnlyExplore <noreply@onlyexplore.me>",
         to: [to],
         subject,
         html,

@@ -86,6 +86,18 @@ export function SocialPulse({ destination }: SocialPulseProps) {
     }
   };
 
+  // Always compute memoized items unconditionally before any early returns (Rules of Hooks)
+  const items = useMemo<NormalizedSocialContent[]>(() => {
+    if (!data?.items) return [];
+    const seen = new Set<string>();
+    return (data.items as NormalizedSocialContent[]).filter((item: NormalizedSocialContent) => {
+      const key = (item.id || item.contentUrl || item.title || '').trim().toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [data?.items]);
+
   // ── Loading State ───────────────────────────────────────────────────────
   if (loading) {
     return <SocialPulseSkeleton />;
@@ -121,22 +133,11 @@ export function SocialPulse({ destination }: SocialPulseProps) {
   }
 
   // ── Empty State ─────────────────────────────────────────────────────────
-  if (!data || data.items.length === 0) {
+  if (!data || items.length === 0) {
     return null; // Don't render anything if no data and no error
   }
 
   // ── Success State ───────────────────────────────────────────────────────
-  const items = useMemo<NormalizedSocialContent[]>(() => {
-    if (!data?.items) return [];
-    const seen = new Set<string>();
-    return (data.items as NormalizedSocialContent[]).filter((item: NormalizedSocialContent) => {
-      const key = (item.id || item.contentUrl || item.title || '').trim().toLowerCase();
-      if (!key || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [data?.items]);
-
   const canScrollLeft = scrollPosition > 0;
   const canScrollRight =
     scrollContainerRef.current

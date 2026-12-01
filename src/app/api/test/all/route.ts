@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
       id: 'instagram',
       name: 'Instagram Graph API',
       run: async (r) => {
-        const res = await testInstagram(new NextRequest(new URL('/api/test/instagram?action=test_auth', r.url)));
+        const res = await testInstagram(new NextRequest(new URL('/api/test/instagram?action=auth', r.url)));
         const data = await res.json();
         const hasToken = !!process.env.INSTAGRAM_ACCESS_TOKEN;
         const normalized: NormalizedTestResult = {

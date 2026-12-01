@@ -3,11 +3,15 @@ import { connectDB } from "@/lib/mongodb";
 import Trip from "@/models/Trip";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import {
+  attachGuestCookie,
+  getGuestCookieId,
+  getOrCreateGuestId,
+} from "@/lib/guestIdentity";
 
 /**
- * ⚡ TRIPS COLLECTION API
- * Handles GET (fetch user's trips by status: Upcoming, Completed, Saved, Draft)
- * and POST (create trip with auto-save).
+ * TRIPS COLLECTION API
+ * Scoped strictly to authenticated userId or isolated per-browser HttpOnly guest cookie.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -15,17 +19,17 @@ export async function GET(req: NextRequest) {
     const session = await getServerSession(authOptions);
     const { searchParams } = new URL(req.url);
     const status = searchParams.get("status");
-    const guestId = searchParams.get("guestId");
 
     const query: any = { isArchived: false };
 
     if (session?.user) {
       query.userId = (session.user as any).id;
-    } else if (guestId) {
-      query.guestId = guestId;
     } else {
-      // Fallback guest identifier if unauthenticated
-      query.guestId = "guest_default_session";
+      const guestId = await getGuestCookieId(req);
+      if (!guestId) {
+        return NextResponse.json({ success: true, total: 0, data: [] });
+      }
+      query.guestId = guestId;
     }
 
     if (status && status !== "All") {
@@ -40,7 +44,7 @@ export async function GET(req: NextRequest) {
       data: trips,
     });
   } catch (error: any) {
-    console.error("❌ GET /api/trips Error:", error);
+    console.error("GET /api/trips Error:", error);
     return NextResponse.json(
       { success: false, error: error.message || "Failed to fetch trips" },
       { status: 500 }
@@ -55,37 +59,54 @@ export async function POST(req: NextRequest) {
     const session = await getServerSession(authOptions);
     const body = await req.json();
 
-    const { destination, title, status, budget, itinerary, hotels, attractions, guestId } = body;
+    const { destination, title, status, budget, itinerary, hotels, attractions } = body;
 
     if (!destination) {
-      return NextResponse.json({ success: false, error: "Destination is required" }, { status: 400 });
+      return NextResponse.json(
+        { success: false, error: "Destination is required" },
+        { status: 400 }
+      );
     }
 
     const shareKey = `trip_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
 
+    let guestMeta: { guestId: string; isNew: boolean } | null = null;
+    if (!session?.user) {
+      guestMeta = await getOrCreateGuestId(req);
+    }
+
+    const normalizedBudget =
+      typeof budget === "number"
+        ? { total: budget, currency: "INR" }
+        : budget || { total: 0, currency: "INR" };
+
     const newTrip = await Trip.create({
       userId: session?.user ? (session.user as any).id : undefined,
-      guestId: !session?.user ? guestId || "guest_default_session" : undefined,
+      guestId: guestMeta ? guestMeta.guestId : undefined,
       destination,
       title: title || `Trip to ${destination}`,
       status: status || "Draft",
-      budget: budget || { total: 10000, currency: "INR" },
-      itinerary: itinerary || [],
-      hotels: hotels || [],
-      attractions: attractions || [],
+      budget: normalizedBudget,
+      itinerary: Array.isArray(itinerary) ? itinerary : [],
+      hotels: Array.isArray(hotels) ? hotels : [],
+      attractions: Array.isArray(attractions) ? attractions : [],
       shareKey,
     });
 
     const elapsedMs = Date.now() - startTime;
-
-    return NextResponse.json({
+    const res = NextResponse.json({
       success: true,
       message: "Trip created successfully",
       elapsedMs,
       data: newTrip,
     });
+
+    if (guestMeta?.isNew) {
+      attachGuestCookie(res, guestMeta.guestId);
+    }
+    return res;
   } catch (error: any) {
-    console.error("❌ POST /api/trips Error:", error);
+    console.error("POST /api/trips Error:", error);
     return NextResponse.json(
       { success: false, error: error.message || "Failed to create trip" },
       { status: 500 }

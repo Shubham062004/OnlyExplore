@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { TripCard, TripData } from "@/components/ui/TripCard";
 import { Sidebar } from "@/components/Sidebar";
 import { useRouter } from "next/navigation";
+import { getDestinationUrl } from "@/lib/destinationRegistry";
 
 const STATUS_TABS = ["All", "Upcoming", "Planning", "Draft", "Completed", "Cancelled"];
 
@@ -94,7 +95,7 @@ export default function MyTripsPage() {
 
   return (
     <div className="flex w-full min-h-screen bg-background text-foreground overflow-hidden">
-      <Sidebar onSelectChat={(id) => router.push(`/chat?id=${id}`)} onNewChat={() => router.push("/")} />
+      <Sidebar onSelectChat={(id) => router.push(`/chat/${id}`)} onNewChat={() => router.push("/")} />
 
       <div className="flex-1 flex flex-col relative h-screen overflow-y-auto w-full p-6 md:p-12 space-y-8">
         
@@ -164,7 +165,7 @@ export default function MyTripsPage() {
               <TripCard
                 key={trip._id}
                 trip={trip}
-                onEdit={(t) => router.push(`/destination/${encodeURIComponent(t.destination.toLowerCase())}`)}
+                onEdit={(t) => router.push(getDestinationUrl(t.destination))}
                 onDelete={handleDeleteTrip}
                 onDuplicate={handleDuplicateTrip}
               />

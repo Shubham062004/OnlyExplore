@@ -5,6 +5,7 @@ import { Search, MapPin, History, Sparkles, TrendingUp, X, Mic, MicOff } from "l
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useRouter } from "next/navigation";
+import { getDestinationUrl } from "@/lib/destinationRegistry";
 
 const POPULAR_SUGGESTIONS = [
   { name: "Manali", desc: "Alpine Valley & Snow Peaks", tag: "Trending" },
@@ -31,6 +32,25 @@ export function DestinationSearch() {
     } catch (err) {
       console.warn("⚠️ localStorage read error:", err);
     }
+
+    const handleClickOutside = (event: MouseEvent) => {
+      if (searchRef.current && !searchRef.current.contains(event.target as Node)) {
+        setIsFocused(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsFocused(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, []);
 
   const handleVoiceSearch = () => {
@@ -88,7 +108,8 @@ export function DestinationSearch() {
       console.warn("⚠️ localStorage write error:", err);
     }
 
-    router.push(`/destination/${encodeURIComponent(term)}`);
+    setIsFocused(false);
+    router.push(getDestinationUrl(term));
   };
 
   const removeRecentSearch = (e: React.MouseEvent, item: string) => {

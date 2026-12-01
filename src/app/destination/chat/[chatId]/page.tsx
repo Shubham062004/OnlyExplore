@@ -12,7 +12,7 @@ export default async function DestinationChatPage({ params }: { params: Promise<
     const session = await getServerSession(authOptions);
 
     if (!session || !session.user) {
-        redirect("/login");
+        redirect(`/auth/signin?callbackUrl=${encodeURIComponent(`/destination/chat/${chatId}`)}`);
     }
 
     await connectDB();

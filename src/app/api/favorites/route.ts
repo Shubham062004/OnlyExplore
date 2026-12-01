@@ -3,25 +3,32 @@ import { connectDB } from "@/lib/mongodb";
 import Favorite from "@/models/Favorite";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import {
+  attachGuestCookie,
+  getGuestCookieId,
+  getOrCreateGuestId,
+} from "@/lib/guestIdentity";
 
 /**
- * ⚡ FAVORITES & BOOKMARKS API (`/api/favorites`)
+ * FAVORITES & BOOKMARKS API
+ * Strictly isolated by session userId or per-browser HttpOnly guest cookie.
  */
 export async function GET(req: NextRequest) {
   try {
     await connectDB();
     const session = await getServerSession(authOptions);
     const { searchParams } = new URL(req.url);
-    const guestId = searchParams.get("guestId");
     const itemType = searchParams.get("itemType");
 
     const query: any = {};
     if (session?.user) {
       query.userId = (session.user as any).id;
-    } else if (guestId) {
-      query.guestId = guestId;
     } else {
-      query.guestId = "guest_default_session";
+      const guestId = await getGuestCookieId(req);
+      if (!guestId) {
+        return NextResponse.json({ success: true, total: 0, data: [] });
+      }
+      query.guestId = guestId;
     }
 
     if (itemType) {
@@ -36,7 +43,7 @@ export async function GET(req: NextRequest) {
       data: favorites,
     });
   } catch (error: any) {
-    console.error("❌ GET /api/favorites Error:", error);
+    console.error("GET /api/favorites Error:", error);
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
   }
 }
@@ -47,7 +54,7 @@ export async function POST(req: NextRequest) {
     const session = await getServerSession(authOptions);
     const body = await req.json();
 
-    const { itemType, itemId, name, destination, metadata, guestId } = body;
+    const { itemType, itemId, name, destination, metadata } = body;
 
     if (!itemType || !itemId || !name || !destination) {
       return NextResponse.json(
@@ -57,17 +64,19 @@ export async function POST(req: NextRequest) {
     }
 
     const filter: any = { itemId };
+    let guestMeta: { guestId: string; isNew: boolean } | null = null;
     if (session?.user) {
       filter.userId = (session.user as any).id;
     } else {
-      filter.guestId = guestId || "guest_default_session";
+      guestMeta = await getOrCreateGuestId(req);
+      filter.guestId = guestMeta.guestId;
     }
 
     const favorite = await Favorite.findOneAndUpdate(
       filter,
       {
         userId: session?.user ? (session.user as any).id : undefined,
-        guestId: !session?.user ? guestId || "guest_default_session" : undefined,
+        guestId: guestMeta ? guestMeta.guestId : undefined,
         itemType,
         itemId,
         name,
@@ -77,13 +86,17 @@ export async function POST(req: NextRequest) {
       { upsert: true, new: true }
     ).lean();
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       success: true,
       message: "Added to favorites",
       data: favorite,
     });
+    if (guestMeta?.isNew) {
+      attachGuestCookie(res, guestMeta.guestId);
+    }
+    return res;
   } catch (error: any) {
-    console.error("❌ POST /api/favorites Error:", error);
+    console.error("POST /api/favorites Error:", error);
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
   }
 }
@@ -91,21 +104,36 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     await connectDB();
+    const session = await getServerSession(authOptions);
     const { searchParams } = new URL(req.url);
     const itemId = searchParams.get("itemId");
     const id = searchParams.get("id");
 
+    const ownerScope: any = {};
+    if (session?.user) {
+      ownerScope.userId = (session.user as any).id;
+    } else {
+      const guestId = await getGuestCookieId(req);
+      if (!guestId) {
+        return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+      }
+      ownerScope.guestId = guestId;
+    }
+
     if (id) {
-      await Favorite.findByIdAndDelete(id);
+      const deleted = await Favorite.findOneAndDelete({ _id: id, ...ownerScope });
+      if (!deleted) {
+        return NextResponse.json({ success: false, error: "Favorite not found or forbidden" }, { status: 404 });
+      }
     } else if (itemId) {
-      await Favorite.deleteMany({ itemId });
+      await Favorite.deleteMany({ itemId, ...ownerScope });
     } else {
       return NextResponse.json({ success: false, error: "id or itemId required" }, { status: 400 });
     }
 
     return NextResponse.json({ success: true, message: "Removed from favorites" });
   } catch (error: any) {
-    console.error("❌ DELETE /api/favorites Error:", error);
+    console.error("DELETE /api/favorites Error:", error);
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
   }
 }

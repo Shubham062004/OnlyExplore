@@ -2,6 +2,8 @@ import mongoose, { Schema, Document } from 'mongoose';
 
 export interface IDestinationCache extends Document {
   destination: string;
+  slug?: string;
+  guideVersion?: number;
   guideData: any;
   hotels: any[];
   restaurants: any[];
@@ -14,6 +16,8 @@ export interface IDestinationCache extends Document {
 
 const DestinationCacheSchema = new Schema<IDestinationCache>({
   destination: { type: String, required: true, unique: true },
+  slug: { type: String, index: true },
+  guideVersion: { type: Number, default: 2 },
   guideData: { type: Schema.Types.Mixed, required: true },
   hotels: [{ type: Schema.Types.Mixed }],
   restaurants: [{ type: Schema.Types.Mixed }],

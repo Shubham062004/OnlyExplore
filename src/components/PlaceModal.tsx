@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { X, MapPin, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { X, MapPin, ChevronLeft, ChevronRight, Loader2, ImageOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface PlaceModalProps {
@@ -14,11 +14,6 @@ interface PlaceModalProps {
   city: string;
   onClose: () => void;
 }
-
-const FALLBACK_IMGS = [
-  "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=800&auto=format&fit=crop",
-  "https://images.unsplash.com/photo-1506461883276-594a12b11cf3?q=80&w=800&auto=format&fit=crop",
-];
 
 export function PlaceModal({ place, city, onClose }: PlaceModalProps) {
   const [images, setImages] = useState<string[]>([]);
@@ -38,9 +33,9 @@ export function PlaceModal({ place, city, onClose }: PlaceModalProps) {
         );
         if (!res.ok) throw new Error("API error");
         const data = await res.json();
-        if (!cancelled) setImages(data.images?.length ? data.images : FALLBACK_IMGS);
+        if (!cancelled) setImages(Array.isArray(data.images) ? data.images : []);
       } catch {
-        if (!cancelled) setImages(FALLBACK_IMGS);
+        if (!cancelled) setImages([]);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -105,16 +100,21 @@ export function PlaceModal({ place, city, onClose }: PlaceModalProps) {
             <div className="absolute inset-0 flex items-center justify-center bg-muted">
               <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
             </div>
+          ) : images.length === 0 ? (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-muted via-muted/70 to-primary/10 text-muted-foreground">
+              <ImageOff className="w-10 h-10 opacity-40 mb-2" />
+              <span className="text-xs font-medium">No verified photo available for {place.name}</span>
+            </div>
           ) : (
             <>
               {/* Active Image */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 key={activeIdx}
-                src={images[activeIdx] || FALLBACK_IMGS[0]}
+                src={images[activeIdx]}
                 alt={`${place.name} ${activeIdx + 1}`}
                 className="w-full h-full object-cover transition-opacity duration-300"
-                onError={(e) => { e.currentTarget.src = FALLBACK_IMGS[0]; }}
+                onError={() => setImages((prev) => prev.filter((_, idx) => idx !== activeIdx))}
                 loading="lazy"
               />
 
@@ -178,7 +178,7 @@ export function PlaceModal({ place, city, onClose }: PlaceModalProps) {
                   alt=""
                   className="w-full h-full object-cover"
                   loading="lazy"
-                  onError={(e) => { e.currentTarget.src = FALLBACK_IMGS[0]; }}
+                  onError={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
                 />
               </button>
             ))}

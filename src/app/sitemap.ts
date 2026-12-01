@@ -1,9 +1,10 @@
 import { MetadataRoute } from 'next';
 import { connectDB } from '@/lib/mongodb';
 import DestinationGuide from '@/models/DestinationGuide';
+import { getDestinationUrl } from '@/lib/destinationRegistry';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const baseUrl = process.env.NEXTAUTH_URL || 'https://onlyexplore.app';
+  const baseUrl = process.env.NEXTAUTH_URL || 'https://onlyexplore.me';
 
   let destinationEntries: MetadataRoute.Sitemap = [];
 
@@ -12,7 +13,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     const destinations = await DestinationGuide.find({}, { destination: 1 }).lean();
     
     destinationEntries = destinations.map((guide: any) => ({
-      url: `${baseUrl}/destination/${encodeURIComponent(guide.destination.toLowerCase())}`,
+      url: `${baseUrl}${getDestinationUrl(guide.destination)}`,
       lastModified: new Date(),
       changeFrequency: 'weekly',
       priority: 0.8,

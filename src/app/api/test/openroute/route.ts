@@ -46,9 +46,19 @@ export async function GET(_req: NextRequest) {
   }
 
   try {
-    const url = 'https://api.openrouteservice.org/v2/directions/driving-car?start=8.681495,49.41461&end=8.687872,49.420318';
+    const url = 'https://api.openrouteservice.org/v2/directions/driving-car';
     const orsRes = await fetch(url, {
-      headers: { Authorization: apiKey },
+      method: 'POST',
+      headers: {
+        Authorization: apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        coordinates: [
+          [8.681495, 49.41461],
+          [8.687872, 49.420318],
+        ],
+      }),
       signal: AbortSignal.timeout(8000),
     });
     const duration = Math.round(performance.now() - start);

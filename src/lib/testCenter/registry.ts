@@ -29,7 +29,7 @@ export const INTEGRATION_SERVICES: ServiceDefinition[] = [
     slug: 'insta',
     category: 'Social Media',
     description: 'Official Meta Graph API integration for social media insights.',
-    testEndpoint: '/api/test/instagram?action=test_auth',
+    testEndpoint: '/api/test/instagram?action=auth',
     detailRoute: '/test/insta',
     envVars: ['INSTAGRAM_ACCESS_TOKEN', 'INSTAGRAM_USER_ID'],
     isSafeForBatch: true,

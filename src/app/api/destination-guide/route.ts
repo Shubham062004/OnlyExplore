@@ -15,9 +15,14 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    // Force HMR reload
     const guideData = await DestinationService.generateDestinationGuide(destination);
-    
+    if (guideData.dataStatus === "unavailable") {
+      return NextResponse.json(
+        { success: false, error: `Could not resolve destination "${destination}"`, data: guideData },
+        { status: 404 }
+      );
+    }
+
     return NextResponse.json({
       success: true,
       data: guideData

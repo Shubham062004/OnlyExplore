@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ai } from "@/ai/genkit";
 import { z } from "genkit";
+import { ImageService } from "@/services/image.service";
 
 const ChatResponseSchema = z.object({
   text: z.string().optional(),
@@ -31,21 +32,8 @@ const ChatResponseSchema = z.object({
   }).optional()
 });
 
-const FALLBACK_IMAGE = "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=800&auto=format&fit=crop";
-
-async function fetchUnsplashImage(query: string): Promise<string> {
-  const accessKey = process.env.UNSPLASH_ACCESS_KEY || process.env.NEXT_PUBLIC_UNSPLASH_ACCESS_KEY || '';
-  if (!accessKey) return FALLBACK_IMAGE;
-
-  try {
-    const url = `https://api.unsplash.com/search/photos?query=${encodeURIComponent(query)}&per_page=1&orientation=landscape&client_id=${accessKey}`;
-    const res = await fetch(url, { next: { revalidate: 0 } });
-    if (!res.ok) return FALLBACK_IMAGE;
-    const data = await res.json();
-    return data.results?.[0]?.urls?.regular || FALLBACK_IMAGE;
-  } catch {
-    return FALLBACK_IMAGE;
-  }
+async function fetchVerifiedChatImage(query: string): Promise<string> {
+  return ImageService.fetchPremiumImage(query).catch(() => "");
 }
 
 export async function POST(req: NextRequest) {
@@ -62,6 +50,11 @@ export async function POST(req: NextRequest) {
       : "";
 
     const { output } = await ai.generate({
+      model: "googleai/gemini-2.5-flash",
+      config: {
+        temperature: 0.4,
+        thinkingConfig: { thinkingBudget: 0 },
+      },
       prompt: `
         You are LuxeTravel AI, an expert travel planner. 
         User query: "${message}"
@@ -96,7 +89,7 @@ export async function POST(req: NextRequest) {
     if (output.places && output.places.length > 0) {
       enrichedPlaces = await Promise.all(
         output.places.map(async (p) => {
-          const image = await fetchUnsplashImage(p.imageQuery);
+          const image = await fetchVerifiedChatImage(p.imageQuery);
           return { ...p, image };
         })
       );
@@ -104,7 +97,7 @@ export async function POST(req: NextRequest) {
 
     let enrichedHotel = undefined;
     if (output.hotel) {
-      const image = await fetchUnsplashImage(output.hotel.imageQuery);
+      const image = await fetchVerifiedChatImage(output.hotel.imageQuery);
       enrichedHotel = { ...output.hotel, image };
     }
 

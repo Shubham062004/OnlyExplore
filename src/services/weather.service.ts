@@ -1,11 +1,26 @@
-import { cacheService } from './cache.service';
+import { cacheService } from "./cache.service";
+import {
+  areValidCoordinates,
+  resolveDestinationIdentity,
+} from "@/lib/destinationResolver";
+import { extractCleanDestinationName, toDestinationSlug } from "@/lib/destinationRegistry";
 
 export interface WeatherForecast {
   temperature: number;
   humidity: number;
   windSpeed: number;
   rainProbability: number;
-  forecast7Days: any[];
+  condition?: string;
+  forecast7Days: Array<{
+    day: string;
+    date: string;
+    tempMin: number;
+    tempMax: number;
+    condition: string;
+    icon: string;
+    pop: number;
+  }>;
+  source?: "openweather" | "weatherapi";
 }
 
 export class WeatherService {
@@ -13,65 +28,93 @@ export class WeatherService {
     destination: string,
     coordinates?: { lat: number; lng: number }
   ): Promise<WeatherForecast | null> {
-    const cacheKey = `weather:${destination.toLowerCase().trim()}`;
-    
-    // 1. Check Redis cache
-    const cachedWeather = await cacheService.get<WeatherForecast>(cacheKey);
-    if (cachedWeather) {
-      console.log(`[WeatherService] Cache hit for "${destination}"`);
-      return cachedWeather;
-    }
+    const cleanName = extractCleanDestinationName(destination) || destination;
+    const resolved = await resolveDestinationIdentity(cleanName);
+    const coords = areValidCoordinates(coordinates)
+      ? coordinates
+      : resolved?.coordinates;
 
-    const apiKey = process.env.OPENWEATHER_API_KEY;
-    if (!apiKey) {
-      console.warn("OPENWEATHER_API_KEY is not set.");
+    if (!coords) {
       return null;
     }
 
-    try {
-      let res;
-      if (coordinates) {
-        const url = `https://api.openweathermap.org/data/2.5/weather?lat=${coordinates.lat}&lon=${coordinates.lng}&appid=${apiKey}&units=metric`;
-        res = await fetch(url);
-      }
+    const slug = resolved?.slug || toDestinationSlug(cleanName);
+    const cacheKey = `v2:weather:summary:${slug}`;
 
-      if (!res || !res.ok) {
-        const url = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(destination)}&appid=${apiKey}&units=metric`;
-        res = await fetch(url);
-      }
+    const cached = await cacheService.get<WeatherForecast>(cacheKey);
+    if (cached) {
+      return cached;
+    }
 
-      if (!res.ok) {
-        const cleanName = destination
-          .replace(/\b(monsoon|winter|summer|trip|tour|vacation|holiday|package[s]?|general|couple|family|solo|luxury|adventure|valley|lake|park|hills|mountains?|beach)\b/gi, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (cleanName && cleanName.toLowerCase() !== destination.toLowerCase()) {
-          console.log(`[WeatherService] Retrying weather fetch for cleaned name: "${cleanName}"`);
-          const fallbackUrl = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(cleanName)}&appid=${apiKey}&units=metric`;
-          res = await fetch(fallbackUrl);
+    // 1. Try OpenWeather by verified lat/lon ONLY (never ambiguously by city name alone!)
+    const owKey = process.env.OPENWEATHER_API_KEY;
+    if (owKey) {
+      try {
+        const res = await fetch(
+          `https://api.openweathermap.org/data/2.5/weather?lat=${coords.lat}&lon=${coords.lng}&appid=${owKey}&units=metric`,
+          { signal: AbortSignal.timeout(5000) }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const forecast: WeatherForecast = {
+            temperature: Math.round(Number(data.main?.temp ?? 20)),
+            humidity: Math.round(Number(data.main?.humidity ?? 55)),
+            windSpeed: Math.round(Number(data.wind?.speed ?? 0) * 3.6),
+            rainProbability: Number(data.clouds?.all ?? 0),
+            condition: data.weather?.[0]?.main || "Clear",
+            forecast7Days: [],
+            source: "openweather",
+          };
+          await cacheService.set(cacheKey, forecast, 15 * 60).catch(() => {});
+          return forecast;
         }
+      } catch {
+        // Fallback to WeatherAPI
       }
-
-      if (!res.ok) {
-        throw new Error(`OpenWeather API error: ${res.statusText}`);
-      }
-      const data = await res.json();
-      
-      const forecast: WeatherForecast = {
-        temperature: data.main.temp,
-        humidity: data.main.humidity,
-        windSpeed: data.wind.speed * 3.6, // Convert m/s to km/h
-        rainProbability: data.clouds?.all || 0, // Using cloud coverage as rough rain estimate
-        forecast7Days: [],
-      };
-
-      // 2. Save in cache for 15 minutes (900 seconds)
-      await cacheService.set(cacheKey, forecast, 15 * 60);
-      return forecast;
-    } catch (error) {
-      console.error("[WeatherService] Failed to fetch weather forecast:", error);
-      return null;
     }
+
+    // 2. Fallback to WeatherAPI.com by verified lat/lon
+    const waKey = process.env.WEATHER_API_KEY;
+    if (waKey) {
+      try {
+        const res = await fetch(
+          `https://api.weatherapi.com/v1/forecast.json?key=${waKey}&q=${coords.lat},${coords.lng}&days=5&aqi=no`,
+          { signal: AbortSignal.timeout(5000) }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          const curr = data?.current;
+          const days = (data?.forecast?.forecastday || []).map((d: any) => ({
+            day: new Date(d.date).toLocaleDateString("en-US", { weekday: "short" }),
+            date: new Date(d.date).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+            tempMin: Math.round(Number(d.day?.mintemp_c ?? 0)),
+            tempMax: Math.round(Number(d.day?.maxtemp_c ?? 0)),
+            condition: d.day?.condition?.text || "Clear",
+            icon: d.day?.condition?.icon || "",
+            pop: Number(d.day?.daily_chance_of_rain ?? 0),
+          }));
+
+          if (curr) {
+            const forecast: WeatherForecast = {
+              temperature: Math.round(Number(curr.temp_c ?? 20)),
+              humidity: Math.round(Number(curr.humidity ?? 55)),
+              windSpeed: Math.round(Number(curr.wind_kph ?? 0)),
+              rainProbability: Number(days[0]?.pop ?? curr.cloud ?? 0),
+              condition: curr.condition?.text || "Clear",
+              forecast7Days: days,
+              source: "weatherapi",
+            };
+            await cacheService.set(cacheKey, forecast, 15 * 60).catch(() => {});
+            return forecast;
+          }
+        }
+      } catch {
+        // No weather source available
+      }
+    }
+
+    return null;
   }
 }
+
 export default WeatherService;

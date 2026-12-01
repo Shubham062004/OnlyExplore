@@ -1,143 +1,116 @@
-import { v2 as cloudinary } from 'cloudinary';
-import { cacheService } from './cache.service';
-import { PexelsService } from './pexels.service';
-import PlaceImages from '@/models/PlaceImages';
-import { connectDB } from '@/lib/mongodb';
+import { v2 as cloudinary } from "cloudinary";
+import { cacheService } from "./cache.service";
+import { PexelsService } from "./pexels.service";
+import PlaceImages from "@/models/PlaceImages";
+import { connectDB } from "@/lib/mongodb";
+import { isBadOrUnverifiedImageUrl, optimizeImageUrl } from "@/lib/imageUtils";
+import {
+  areValidCoordinates,
+  haversineDistanceKm,
+  resolveDestinationIdentity,
+  ResolvedDestination,
+} from "@/lib/destinationResolver";
+import { toDestinationSlug } from "@/lib/destinationRegistry";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Cloudinary CDN Initialization
-// ─────────────────────────────────────────────────────────────────────────────
 const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
 const apiKey = process.env.CLOUDINARY_API_KEY;
 const apiSecret = process.env.CLOUDINARY_API_SECRET;
 
 let isCloudinaryConfigured = false;
 if (cloudName && apiKey && apiSecret) {
-  cloudinary.config({
-    cloud_name: cloudName,
-    api_key: apiKey,
-    api_secret: apiSecret,
-  });
+  cloudinary.config({ cloud_name: cloudName, api_key: apiKey, api_secret: apiSecret });
   isCloudinaryConfigured = true;
-  console.log('✅ Cloudinary initialized for image optimization pipeline.');
 } else if (process.env.CLOUDINARY_URL) {
-  cloudinary.config({
-    cloudinary_url: process.env.CLOUDINARY_URL
-  });
+  cloudinary.config({ cloudinary_url: process.env.CLOUDINARY_URL });
   isCloudinaryConfigured = true;
-  console.log('✅ Cloudinary initialized via CLOUDINARY_URL.');
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Curated Fallbacks (Emergency: zero API keys)
-// ─────────────────────────────────────────────────────────────────────────────
-const CURATED_FALLBACKS: Record<string, string[]> = {
-  'palampur': [
-    'https://images.unsplash.com/photo-1595949279699-da315125c16b?auto=format&fit=crop&q=80&w=800', // Palampur tea gardens
-    'https://images.unsplash.com/photo-1597074866923-dc0589150358?auto=format&fit=crop&q=80&w=800', // Baijnath ancient stone temple
-    'https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&q=80&w=800', // Andretta pottery & arts
-    'https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?auto=format&fit=crop&q=80&w=800', // Dhauladhar mountain valley
-    'https://images.unsplash.com/photo-1508873535684-277a3cbcc4e8?auto=format&fit=crop&q=80&w=800', // Bir Billing paragliding
-    'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&q=80&w=800', // Mountain resort & stays
-  ],
-  'manali': [
-    'https://images.unsplash.com/photo-1591266128243-e4a67f6002c1?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1605146768851-eda79da39897?auto=format&fit=crop&q=80&w=800',
-  ],
-  'goa': [
-    'https://images.unsplash.com/photo-1512789172734-7b099dbd15a6?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1614082242765-7c98ca0f3df3?auto=format&fit=crop&q=80&w=800',
-  ],
-  'rishikesh': [
-    'https://images.unsplash.com/photo-1544735716-392fe2489ffa?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1563205096-7c9f80998f4c?auto=format&fit=crop&q=80&w=800',
-  ],
-  'shimla': [
-    'https://images.unsplash.com/photo-1597074866923-dc0589150358?auto=format&fit=crop&q=80&w=800',
-  ],
-  'jaipur': [
-    'https://images.unsplash.com/photo-1599661046289-e31897846e41?auto=format&fit=crop&q=80&w=800',
-  ],
-  'udaipur': [
-    'https://images.unsplash.com/photo-1605649487212-47bdab064df7?auto=format&fit=crop&q=80&w=800',
-  ],
-  'delhi': [
-    'https://images.unsplash.com/photo-1587474260584-136574528ed5?auto=format&fit=crop&q=80&w=800',
-  ],
-  'mumbai': [
-    'https://images.unsplash.com/photo-1570168007204-dfb528c6958f?auto=format&fit=crop&q=80&w=800',
-  ],
-  'varanasi': [
-    'https://images.unsplash.com/photo-1561361513-2d000a50f0dc?auto=format&fit=crop&q=80&w=800',
-  ],
-  'kerala': [
-    'https://images.unsplash.com/photo-1602216056096-3b40cc0c9944?auto=format&fit=crop&q=80&w=800',
-  ],
-};
+export interface VerifiedImageItem {
+  id: string;
+  destinationId: string;
+  attractionId?: string;
+  url: string;
+  label: string;
+  category: string;
+  caption: string;
+  source: "wikimedia" | "unsplash" | "pexels" | "cloudinary";
+  attribution: string;
+  query: string;
+  verified: boolean;
+}
 
-const CATEGORY_FALLBACKS: Record<string, string[]> = {
-  tea: [
-    "https://images.unsplash.com/photo-1595949279699-da315125c16b?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1563822249548-9a72b6353cd1?auto=format&fit=crop&q=80&w=800"
-  ],
-  temple: [
-    "https://images.unsplash.com/photo-1597074866923-dc0589150358?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1561361513-2d000a50f0dc?auto=format&fit=crop&q=80&w=800"
-  ],
-  pottery: [
-    "https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1578749556568-bc2c40e68b61?auto=format&fit=crop&q=80&w=800"
-  ],
-  hotel: [
-    "https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1520250497591-112f2f40a3f4?auto=format&fit=crop&q=80&w=800"
-  ],
-  adventure: [
-    "https://images.unsplash.com/photo-1508873535684-277a3cbcc4e8?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&q=80&w=800"
-  ],
-  food: [
-    "https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&q=80&w=800"
-  ],
-  vehicle: [
-    "https://images.unsplash.com/photo-1549317661-bd32c8ce0db2?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1503376780353-7e6692767b70?auto=format&fit=crop&q=80&w=800",
-    "https://images.unsplash.com/photo-1558981403-c5f9899a28bc?auto=format&fit=crop&q=80&w=800"
-  ]
-};
+export interface DestinationGalleryResult {
+  destination: string;
+  slug: string;
+  heroImage: string | null;
+  heroSource?: string;
+  heroAttribution?: string;
+  gallery: VerifiedImageItem[];
+  unavailable: boolean;
+}
 
-const GENERAL_FALLBACKS = [
-  "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=800&auto=format&fit=crop", // Alpine peaks
-  "https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?q=80&w=800&auto=format&fit=crop", // Mountain lake
-  "https://images.unsplash.com/photo-1503220317375-aaad61436b1b?q=80&w=800&auto=format&fit=crop", // Scenic mountain hiker
-  "https://images.unsplash.com/photo-1566073771259-6a8506099945?q=80&w=800&auto=format&fit=crop", // Mountain luxury stay
-  "https://images.unsplash.com/photo-1595949279699-da315125c16b?q=80&w=800&auto=format&fit=crop", // Green hill estate
-  "https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?q=80&w=800&auto=format&fit=crop", // Himalayan valley
-];
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Rate limit tracker for Unsplash (50 req/hr free tier)
-// ─────────────────────────────────────────────────────────────────────────────
 let unsplashRateLimitRemaining = 50;
 let unsplashRateLimitReset = 0;
 
 function isUnsplashRateLimited(): boolean {
-  return unsplashRateLimitRemaining <= 3 && Date.now() < unsplashRateLimitReset;
+  return unsplashRateLimitRemaining <= 2 && Date.now() < unsplashRateLimitReset;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Image Service
-// ─────────────────────────────────────────────────────────────────────────────
+function isIrrelevantUnsplashText(text: string, query: string): boolean {
+  const lowerText = (text || "").toLowerCase();
+  const lowerQuery = (query || "").toLowerCase();
+
+  const conflictingTerms = [
+    "laptop",
+    "workspace",
+    "keyboard",
+    "desk setup",
+    "computer screen",
+    "eiffel",
+    "paris",
+    "manhattan",
+    "grand canyon",
+    "monument valley",
+    "statue of liberty",
+    "big ben",
+    "taj mahal",
+  ];
+
+  for (const term of conflictingTerms) {
+    if (lowerText.includes(term) && !lowerQuery.includes(term)) {
+      if (term === "taj mahal" && (lowerQuery.includes("agra") || lowerQuery.includes("taj"))) {
+        continue;
+      }
+      if ((term === "eiffel" || term === "paris") && lowerQuery.includes("paris")) {
+        continue;
+      }
+      if ((term === "big ben") && lowerQuery.includes("london")) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBadWikiTitleOrFile(title: string, imgUrl: string): boolean {
+  if (isBadOrUnverifiedImageUrl(imgUrl, title)) return true;
+  if (
+    /\b(constituency|district|taluka|division|census|lok sabha|vidhan sabha|assembly|member of parliament|school|college|municipal|corporation|election)\b/i.test(
+      title
+    )
+  ) {
+    return true;
+  }
+  if (/\.png(\?|$)/i.test(imgUrl) && /district|map|taluka|india|plan|logo/i.test(imgUrl)) {
+    return true;
+  }
+  return false;
+}
+
 export class ImageService {
-  /**
-   * Upload an image URL to Cloudinary CDN and return the optimized URL.
-   * Gracefully returns the original (optimized) URL if Cloudinary is not configured.
-   */
   static async uploadCDN(url: string, publicId: string): Promise<string> {
-    if (!isCloudinaryConfigured) {
+    if (!isCloudinaryConfigured || !url) {
       return this.optimizeImageUrl(url);
     }
     try {
@@ -145,337 +118,414 @@ export class ImageService {
         public_id: publicId,
         overwrite: true,
         invalidate: true,
-        resource_type: 'image',
-        timeout: 10000, // 10 second timeout
+        resource_type: "image",
+        timeout: 10000,
       });
       return uploadRes.secure_url;
-    } catch (err) {
-      console.warn(`[ImageService] Cloudinary upload failed for "${publicId}":`, (err as any)?.message || err);
+    } catch {
       return this.optimizeImageUrl(url);
     }
   }
 
-  /**
-   * Optimize any image URL with CDN-native parameters.
-   * Supports Unsplash, Pexels, and Cloudinary URLs.
-   */
   static optimizeImageUrl(url: string, width = 800, quality = 80): string {
-    if (!url) return this.getCuratedFallback('travel');
-
-    // Unsplash optimization
-    if (url.includes('unsplash.com')) {
-      const baseUrl = url.split('?')[0];
-      return `${baseUrl}?auto=format&fit=crop&q=${quality}&w=${width}&fm=webp`;
-    }
-
-    // Pexels optimization (already optimized via src.landscape)
-    if (url.includes('images.pexels.com')) {
-      return url;
-    }
-
-    // Cloudinary optimization
-    if (url.includes('res.cloudinary.com')) {
-      return url.replace('/upload/', `/upload/w_${width},q_${quality},f_auto/`);
-    }
-
-    return url;
+    return optimizeImageUrl(url, width, quality);
   }
 
-  /**
-   * Backwards-compatible alias
-   */
   static optimizeUnsplashUrl(url: string, width = 800, quality = 80): string {
-    return this.optimizeImageUrl(url, width, quality);
+    return optimizeImageUrl(url, width, quality);
   }
 
-  /**
-   * Generates a contextual image query.
-   */
   static generateContextualQuery(params: {
     destination: string;
     name?: string;
-    category: 'landmark' | 'activity' | 'stay' | 'cafe' | 'nature' | 'hero';
+    category: "landmark" | "activity" | "stay" | "cafe" | "nature" | "hero";
   }): string {
     const { destination, name, category } = params;
     const categoryModifiers: Record<string, string> = {
-      hero: 'landscape',
-      landmark: 'landmark',
-      activity: 'adventure',
-      stay: 'hotel',
-      cafe: 'cafe',
-      nature: 'nature'
+      hero: "landscape architecture view",
+      landmark: "temple fort monument landmark",
+      activity: "travel nature scenery",
+      stay: "hotel resort interior",
+      cafe: "cafe local cuisine",
+      nature: "mountains river valley nature",
     };
-
-    const modifier = categoryModifiers[category] || '';
-    if (name) {
-      return `${name} ${destination}`.trim();
-    }
-    return `${destination} ${modifier}`.trim();
+    const modifier = categoryModifiers[category] || "";
+    return name ? `${name} ${destination}`.trim() : `${destination} ${modifier}`.trim();
   }
 
-  /**
-   * Fetch images from Unsplash API with error handling and rate-limit awareness.
-   * Returns null if rate-limited, errored, or no results.
-   */
-  private static async fetchFromUnsplash(query: string, perPage = 5): Promise<any[] | null> {
-    const accessKey = process.env.UNSPLASH_ACCESS_KEY || process.env.NEXT_PUBLIC_UNSPLASH_ACCESS_KEY || '';
-    if (!accessKey) {
-      console.warn('[ImageService] UNSPLASH_ACCESS_KEY is not set. Skipping Unsplash.');
-      return null;
-    }
-
-    if (isUnsplashRateLimited()) {
-      console.warn(`[ImageService] Unsplash rate limited. ${unsplashRateLimitRemaining} requests remaining. Resets at ${new Date(unsplashRateLimitReset).toISOString()}`);
-      return null;
-    }
+  private static async fetchFromUnsplash(
+    query: string,
+    perPage = 10
+  ): Promise<Array<{ url: string; attribution: string; alt: string }> | null> {
+    const accessKey =
+      process.env.UNSPLASH_ACCESS_KEY || process.env.NEXT_PUBLIC_UNSPLASH_ACCESS_KEY || "";
+    if (!accessKey || isUnsplashRateLimited()) return null;
 
     try {
-      const url = `https://api.unsplash.com/search/photos?query=${encodeURIComponent(query)}&per_page=${perPage}&orientation=landscape&client_id=${accessKey}`;
-      const res = await fetch(url, {
-        signal: AbortSignal.timeout(8000), // 8 second timeout
-      });
+      const url = `https://api.unsplash.com/search/photos?query=${encodeURIComponent(
+        query
+      )}&per_page=${perPage}&orientation=landscape&client_id=${accessKey}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
 
-      // Track rate limits from response headers
-      const remaining = res.headers.get('X-Ratelimit-Remaining');
-      const reset = res.headers.get('X-Ratelimit-Reset'); // Unix timestamp
+      const remaining = res.headers.get("X-Ratelimit-Remaining");
+      const reset = res.headers.get("X-Ratelimit-Reset");
       if (remaining) unsplashRateLimitRemaining = parseInt(remaining, 10);
       if (reset) unsplashRateLimitReset = parseInt(reset, 10) * 1000;
 
-      if (res.status === 401) {
-        console.error('[ImageService] Unsplash 401 — Invalid or missing API key!');
-        return null;
-      }
-      if (res.status === 403) {
-        console.error('[ImageService] Unsplash 403 — Access forbidden. Check API key permissions.');
-        return null;
-      }
       if (res.status === 429) {
-        console.warn('[ImageService] Unsplash 429 — Rate limited!');
         unsplashRateLimitRemaining = 0;
         return null;
       }
-      if (!res.ok) {
-        console.warn(`[ImageService] Unsplash ${res.status} for query "${query}"`);
-        return null;
-      }
+      if (!res.ok) return null;
 
       const data = await res.json();
-      return data.results && data.results.length > 0 ? data.results : null;
-    } catch (err: any) {
-      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-        console.warn('[ImageService] Unsplash request timed out for:', query);
-      } else {
-        console.warn('[ImageService] Unsplash fetch error:', err?.message || err);
+      const results = Array.isArray(data?.results) ? data.results : [];
+      const validated: Array<{ url: string; attribution: string; alt: string }> = [];
+
+      for (const r of results) {
+        const imgUrl = r?.urls?.regular;
+        const text = `${r?.alt_description || ""} ${r?.description || ""}`;
+        if (!imgUrl || isBadOrUnverifiedImageUrl(imgUrl, query)) continue;
+        if (isIrrelevantUnsplashText(text, query)) continue;
+
+        validated.push({
+          url: optimizeImageUrl(imgUrl, 1200),
+          attribution: r?.user?.name
+            ? `Photo by ${r.user.name} on Unsplash`
+            : "Photo via Unsplash",
+          alt: r?.alt_description || query,
+        });
       }
+
+      return validated.length > 0 ? validated : null;
+    } catch {
       return null;
     }
   }
 
-  /**
-   * Multi-provider image fetch pipeline:
-   * 1. Redis/Memory Cache
-   * 2. MongoDB Cache
-   * 3. Unsplash API
-   * 4. Pexels API (fallback)
-   * 5. Curated hardcoded fallbacks
-   */
-  static async fetchPremiumImage(query: string, options: { 
-    cacheKey?: string, 
-    fallbackQuery?: string,
-    forceFresh?: boolean 
-  } = {}): Promise<string> {
-    const cacheKey = options.cacheKey ? `img:${options.cacheKey.toLowerCase().trim()}` : `img:${query.toLowerCase().trim()}`;
-    
-    // ── 1. Check Cache ────────────────────────────────────────────────────
-    if (!options.forceFresh) {
+  private static async fetchWikipediaDestinationPhotos(
+    resolved: ResolvedDestination
+  ): Promise<
+    Array<{
+      url: string;
+      title: string;
+      attribution: string;
+      isHeroCandidate?: boolean;
+    }>
+  > {
+    const collected: Array<{
+      url: string;
+      title: string;
+      attribution: string;
+      isHeroCandidate?: boolean;
+    }> = [];
+    const seen = new Set<string>();
+
+    const pushPhoto = (url: string | undefined, title: string, isHeroCandidate = false) => {
+      if (!url || isBadWikiTitleOrFile(title, url)) return;
+      const key = url.split("?")[0];
+      if (seen.has(key)) return;
+      seen.add(key);
+      collected.push({
+        url,
+        title,
+        attribution: `Wikimedia Commons (${title})`,
+        isHeroCandidate,
+      });
+    };
+
+    // 1. Wikipedia REST summary on exact administrative article (verified via coordinates)
+    const titlesToTry = Array.from(
+      new Set([
+        resolved.state && resolved.state !== resolved.name
+          ? `${resolved.name}, ${resolved.state}`
+          : resolved.name,
+        resolved.name,
+      ])
+    );
+
+    const headers = { "User-Agent": "OnlyExplore/2.0 (https://onlyexplore.me)" };
+
+    for (const wikiTitle of titlesToTry) {
       try {
-        const cached = await cacheService.get<string>(cacheKey);
-        if (cached) return cached;
+        const res = await fetch(
+          `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(wikiTitle)}`,
+          { headers, signal: AbortSignal.timeout(5000) }
+        );
+        if (!res.ok) continue;
+        const summary = await res.json();
+        const coords = summary?.coordinates
+          ? { lat: Number(summary.coordinates.lat), lng: Number(summary.coordinates.lon) }
+          : null;
+        if (coords && areValidCoordinates(coords)) {
+          if (haversineDistanceKm(resolved.coordinates, coords) > 120) {
+            continue; // Reject namesake cities in wrong state/country (e.g. Manali, Chennai)
+          }
+        } else if (summary?.type === "disambiguation") {
+          continue;
+        }
+
+        const heroSrc = summary?.originalimage?.source || summary?.thumbnail?.source;
+        if (heroSrc) {
+          pushPhoto(heroSrc, summary.title || wikiTitle, true);
+          break;
+        }
       } catch {
-        // Cache read failed, continue to API
+        // Try next candidate
       }
     }
 
-    // ── 2. Try Unsplash ──────────────────────────────────────────────────
-    let imageUrl: string | null = null;
-
-    const unsplashResults = await this.fetchFromUnsplash(query);
-    if (unsplashResults && unsplashResults.length > 0) {
-      imageUrl = unsplashResults[0].urls.regular;
-    } else if (options.fallbackQuery) {
-      const fallbackResults = await this.fetchFromUnsplash(options.fallbackQuery);
-      if (fallbackResults && fallbackResults.length > 0) {
-        imageUrl = fallbackResults[0].urls.regular;
-      }
-    }
-
-    // ── 3. Try Pexels (fallback) ─────────────────────────────────────────
-    if (!imageUrl && PexelsService.isAvailable()) {
-      console.log(`[ImageService] Trying Pexels fallback for: "${query}"`);
-      const pexelsUrl = await PexelsService.fetchSinglePhoto(query);
-      if (pexelsUrl) imageUrl = pexelsUrl;
-      
-      if (!imageUrl && options.fallbackQuery) {
-        const pexelsFallback = await PexelsService.fetchSinglePhoto(options.fallbackQuery);
-        if (pexelsFallback) imageUrl = pexelsFallback;
-      }
-    }
-
-    // ── 4. Process and cache the result ──────────────────────────────────
-    if (imageUrl) {
-      const cleanName = query.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase().substring(0, 50);
-      const publicId = `onlyexplore/${cleanName}`;
-      
-      // Try CDN upload (non-blocking if it fails)
-      const optimizedUrl = await this.uploadCDN(imageUrl, publicId);
-
-      // Cache optimized URL for 30 days
-      cacheService.set(cacheKey, optimizedUrl, 30 * 24 * 60 * 60).catch(() => {});
-
-      // Save to MongoDB PlaceImages model asynchronously (fire-and-forget)
-      this.saveToPlaceImagesDB(cacheKey, query, imageUrl).catch(() => {});
-
-      return optimizedUrl;
-    }
-
-    // ── 5. Emergency fallback ────────────────────────────────────────────
-    const emergency = this.getCuratedFallback(query);
-    return this.optimizeImageUrl(emergency);
-  }
-
-  /**
-   * Fetch multiple images for a query in bulk.
-   * Uses the same multi-provider fallback chain.
-   */
-  static async fetchBulkPremiumImages(query: string, count = 15): Promise<string[]> {
-    const cacheKey = `imgbulk:${query.toLowerCase().trim()}:${count}`;
-    
-    // Check cache
+    // 2. Coordinate-anchored Wikipedia GeoSearch landmarks within 10km
     try {
-      const cached = await cacheService.get<string[]>(cacheKey);
-      if (cached && cached.length > 0) return cached;
+      const geoUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=geosearch&ggscoord=${resolved.coordinates.lat}|${resolved.coordinates.lng}&ggsradius=10000&ggslimit=24&prop=pageimages|info&piprop=thumbnail&pithumbsize=1200&format=json`;
+      const res = await fetch(geoUrl, { headers, signal: AbortSignal.timeout(6000) });
+      if (res.ok) {
+        const json = await res.json();
+        const pages = Object.values(json?.query?.pages || {}) as any[];
+        for (const p of pages) {
+          pushPhoto(p?.thumbnail?.source, p?.title || resolved.name, false);
+        }
+      }
     } catch {
-      // Continue
+      // Optional
     }
 
-    let urls: string[] = [];
-
-    // Try Unsplash
-    const unsplashResults = await this.fetchFromUnsplash(query, count);
-    if (unsplashResults && unsplashResults.length > 0) {
-      urls = await Promise.all(unsplashResults.map(async (r: any, idx: number) => {
-        const cleanName = `${query.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase().substring(0, 40)}_${idx}`;
-        const publicId = `onlyexplore/${cleanName}`;
-        return this.uploadCDN(r.urls.regular, publicId);
-      }));
-    }
-
-    // If Unsplash failed or returned too few, try Pexels
-    if (urls.length < Math.min(count, 3) && PexelsService.isAvailable()) {
-      console.log(`[ImageService] Pexels bulk fallback for: "${query}" (need ${count}, have ${urls.length})`);
-      const pexelsUrls = await PexelsService.fetchBulkPhotos(query, count - urls.length);
-      urls = [...urls, ...pexelsUrls];
-    }
-
-    // If we still have nothing, use curated fallbacks without repetition
-    if (urls.length === 0) {
-      urls = this.getDiverseCuratedFallbacks(query, count).map(fb => this.optimizeImageUrl(fb));
-    }
-
-    // Pad to requested count if needed with varied images
-    const fallbackPool = this.getDiverseCuratedFallbacks(query, count);
-    let poolIdx = 0;
-    while (urls.length < count) {
-      urls.push(this.optimizeImageUrl(fallbackPool[poolIdx % fallbackPool.length]));
-      poolIdx++;
-    }
-
-    // Cache for 30 days
-    if (urls.length > 0) {
-      cacheService.set(cacheKey, urls, 30 * 24 * 60 * 60).catch(() => {});
-    }
-
-    return urls;
+    return collected;
   }
 
   /**
-   * Generates a diverse list of distinct curated fallback URLs for a query.
+   * Builds a verified, attributed, destination-specific image gallery without ever substituting
+   * unrelated canyon, laptop, Eiffel, or Taj Mahal fallback URLs.
    */
-  static getDiverseCuratedFallbacks(query: string, count = 10): string[] {
-    const q = query.toLowerCase();
-    const pool: string[] = [];
+  static async fetchDestinationGallery(
+    resolved: ResolvedDestination
+  ): Promise<DestinationGalleryResult> {
+    const cacheKey = `v2:dest:gallery:${resolved.slug}`;
+    const cached = await cacheService.get<DestinationGalleryResult>(cacheKey);
+    if (cached && cached.heroImage && cached.gallery?.length > 0) {
+      return cached;
+    }
 
-    // 1. Check category fallbacks
-    for (const [cat, images] of Object.entries(CATEGORY_FALLBACKS)) {
-      if (q.includes(cat)) {
-        pool.push(...images);
+    const query = resolved.searchQualifier || `${resolved.name} ${resolved.state} ${resolved.country}`.trim();
+
+    // Fetch Wikimedia (zero Unsplash quota cost!) and 1 targeted Unsplash search in parallel
+    const [wikiPhotos, unsplashPhotos] = await Promise.all([
+      this.fetchWikipediaDestinationPhotos(resolved),
+      this.fetchFromUnsplash(query, 12),
+    ]);
+
+    const gallery: VerifiedImageItem[] = [];
+    const seenUrls = new Set<string>();
+    let idx = 0;
+
+    const addItem = (
+      url: string,
+      label: string,
+      category: string,
+      source: "wikimedia" | "unsplash" | "pexels",
+      attribution: string
+    ) => {
+      const cleanKey = url.split("?")[0];
+      if (seenUrls.has(cleanKey)) return;
+      if (isBadOrUnverifiedImageUrl(url, `${resolved.name} ${resolved.state} ${label}`)) return;
+      seenUrls.add(cleanKey);
+
+      gallery.push({
+        id: `img-${resolved.slug}-${idx++}`,
+        destinationId: resolved.slug,
+        url,
+        label,
+        category,
+        caption: `${label} — ${resolved.name}, ${resolved.state || resolved.country}`,
+        source,
+        attribution,
+        query,
+        verified: true,
+      });
+    };
+
+    // Prioritize Wikimedia hero & landmark photos first (geographically guaranteed)
+    const categoriesRotation = [
+      "Attractions",
+      "Culture",
+      "Nature",
+      "Mountains",
+      "Rivers",
+      "Hotels",
+      "Food",
+      "Adventure",
+    ];
+
+    const heroWiki = wikiPhotos.find((w) => w.isHeroCandidate) || wikiPhotos[0];
+    if (heroWiki) {
+      addItem(heroWiki.url, resolved.name, "Attractions", "wikimedia", heroWiki.attribution);
+    }
+
+    if (unsplashPhotos) {
+      for (const u of unsplashPhotos) {
+        addItem(
+          u.url,
+          u.alt ? u.alt.slice(0, 40) : resolved.name,
+          categoriesRotation[idx % categoriesRotation.length],
+          "unsplash",
+          u.attribution
+        );
       }
     }
 
-    // 2. Check destination fallbacks
-    for (const [dest, images] of Object.entries(CURATED_FALLBACKS)) {
-      if (q.includes(dest)) {
-        pool.push(...images);
+    for (const w of wikiPhotos) {
+      addItem(
+        w.url,
+        w.title,
+        categoriesRotation[idx % categoriesRotation.length],
+        "wikimedia",
+        w.attribution
+      );
+    }
+
+    // Secondary Pexels search only if sparse
+    if (gallery.length < 4 && PexelsService.isAvailable()) {
+      const pexelsUrls = await PexelsService.fetchBulkPhotos(query, 6);
+      for (const pUrl of pexelsUrls) {
+        addItem(
+          pUrl,
+          resolved.name,
+          categoriesRotation[idx % categoriesRotation.length],
+          "pexels",
+          "Photo via Pexels"
+        );
       }
     }
 
-    // 3. Add general fallbacks
-    pool.push(...GENERAL_FALLBACKS);
+    const heroItem = gallery[0] || null;
+    const result: DestinationGalleryResult = {
+      destination: resolved.name,
+      slug: resolved.slug,
+      heroImage: heroItem?.url || null,
+      heroSource: heroItem?.source,
+      heroAttribution: heroItem?.attribution,
+      gallery: gallery.slice(0, 16),
+      unavailable: gallery.length === 0,
+    };
 
-    // Deduplicate
-    const unique = Array.from(new Set(pool));
-    
-    // Rotate and pick count items
-    const result: string[] = [];
-    for (let i = 0; i < count; i++) {
-      result.push(unique[i % unique.length]);
+    if (!result.unavailable) {
+      await cacheService.set(cacheKey, result, 12 * 60 * 60).catch(() => {});
     }
+
     return result;
   }
 
   /**
-   * Save image data to MongoDB PlaceImages collection (fire-and-forget).
+   * Single verified image fetcher with destination awareness & zero unrelated stock fallbacks.
    */
-  private static async saveToPlaceImagesDB(cacheKey: string, query: string, imageUrl: string): Promise<void> {
+  static async fetchPremiumImage(
+    query: string,
+    options: {
+      cacheKey?: string;
+      fallbackQuery?: string;
+      forceFresh?: boolean;
+    } = {}
+  ): Promise<string> {
+    const slugKey = options.cacheKey
+      ? `v2:img:${toDestinationSlug(options.cacheKey)}`
+      : `v2:img:${toDestinationSlug(query)}`;
+
+    if (!options.forceFresh) {
+      const cached = await cacheService.get<string>(slugKey);
+      if (cached && !isBadOrUnverifiedImageUrl(cached, query)) {
+        return cached;
+      }
+    }
+
+    // 1. Try Unsplash with relevance guard
+    const unsplash = await this.fetchFromUnsplash(query, 4);
+    if (unsplash && unsplash[0]) {
+      const url = unsplash[0].url;
+      await cacheService.set(slugKey, url, 7 * 24 * 60 * 60).catch(() => {});
+      this.saveToPlaceImagesDB(slugKey, query, url, "unsplash", unsplash[0].attribution).catch(() => {});
+      return url;
+    }
+
+    // 2. Try Wikipedia landmark lookup if query resolves cleanly
+    const resolved = await resolveDestinationIdentity(query).catch(() => null);
+    if (resolved) {
+      const gallery = await this.fetchDestinationGallery(resolved);
+      if (gallery.heroImage) {
+        await cacheService.set(slugKey, gallery.heroImage, 7 * 24 * 60 * 60).catch(() => {});
+        return gallery.heroImage;
+      }
+    }
+
+    // 3. Pexels if configured
+    if (PexelsService.isAvailable()) {
+      const pexelsUrl = await PexelsService.fetchSinglePhoto(query);
+      if (pexelsUrl && !isBadOrUnverifiedImageUrl(pexelsUrl, query)) {
+        await cacheService.set(slugKey, pexelsUrl, 7 * 24 * 60 * 60).catch(() => {});
+        return pexelsUrl;
+      }
+    }
+
+    // Never return canyon / laptop / Eiffel unrelated fallbacks
+    return "";
+  }
+
+  /**
+   * Bulk verified images for destination sections — only returns verified URLs, no padded canyon fallbacks.
+   */
+  static async fetchBulkPremiumImages(query: string, count = 12): Promise<string[]> {
+    const cacheKey = `v2:imgbulk:${toDestinationSlug(query)}:${count}`;
+    const cached = await cacheService.get<string[]>(cacheKey);
+    if (cached && cached.length > 0) {
+      return cached.filter((u) => !isBadOrUnverifiedImageUrl(u, query));
+    }
+
+    const unsplash = await this.fetchFromUnsplash(query, Math.min(count, 15));
+    let urls = (unsplash || []).map((u) => u.url);
+
+    if (urls.length < 3) {
+      const resolved = await resolveDestinationIdentity(query).catch(() => null);
+      if (resolved) {
+        const gallery = await this.fetchDestinationGallery(resolved);
+        urls = Array.from(new Set([...urls, ...gallery.gallery.map((g) => g.url)]));
+      }
+    }
+
+    if (urls.length > 0) {
+      await cacheService.set(cacheKey, urls, 7 * 24 * 60 * 60).catch(() => {});
+    }
+
+    return urls.slice(0, count);
+  }
+
+  private static async saveToPlaceImagesDB(
+    cacheKey: string,
+    query: string,
+    imageUrl: string,
+    source: string,
+    attribution: string
+  ): Promise<void> {
+    if (isBadOrUnverifiedImageUrl(imageUrl, query)) return;
     try {
       await connectDB();
       await PlaceImages.findOneAndUpdate(
         { placeKey: cacheKey },
-        { 
-          placeName: query, 
-          cityName: query.split(' ').pop() || '', 
-          images: [imageUrl], 
-          lastFetched: new Date() 
+        {
+          placeName: query,
+          cityName: query.split(" ").pop() || "",
+          images: [imageUrl],
+          source,
+          attribution,
+          query,
+          verified: true,
+          cacheVersion: 2,
+          lastFetched: new Date(),
         },
         { upsert: true }
       );
-    } catch (err) {
-      console.error("[ImageService] PlaceImages DB save error:", (err as any)?.message || err);
+    } catch {
+      // Non-blocking
     }
-  }
-
-  /**
-   * Returns a curated fallback URL for emergency use.
-   * Checks category first, then destination keywords, then general travel photos.
-   */
-  static getCuratedFallback(query: string): string {
-    const q = query.toLowerCase();
-
-    // Check category matches
-    for (const [cat, images] of Object.entries(CATEGORY_FALLBACKS)) {
-      if (q.includes(cat)) {
-        return images[Math.floor(Math.random() * images.length)];
-      }
-    }
-
-    // Check destination matches
-    for (const [dest, images] of Object.entries(CURATED_FALLBACKS)) {
-      if (q.includes(dest)) {
-        return images[Math.floor(Math.random() * images.length)];
-      }
-    }
-
-    return GENERAL_FALLBACKS[Math.floor(Math.random() * GENERAL_FALLBACKS.length)];
   }
 }
+
 export default ImageService;

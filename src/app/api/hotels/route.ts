@@ -1,175 +1,143 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DestinationService } from "@/services/destination.service";
+import { PlacesService } from "@/services/places.service";
 import { cacheService } from "@/services/cache.service";
+import { resolveDestinationIdentity } from "@/lib/destinationResolver";
+import { extractCleanDestinationName } from "@/lib/destinationRegistry";
 
 /**
- * ⚡ REAL HOTEL DISCOVERY API
- * Fetches real destination-specific hotel options with dynamic filters, sorting, amenities,
- * distance metrics, check-in/out times, and caching.
+ * VERIFIED HOTEL DISCOVERY API
+ * Returns OpenTripMap + DestinationService verified stays without fabricated ratings or prices.
  */
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const destination = searchParams.get("destination") || searchParams.get("location") || "Manali";
-  const filter = searchParams.get("filter") || "All"; // Budget, Mid Range, Luxury, Family, Couple, Solo, Pet Friendly
-  const sort = searchParams.get("sort") || "Highest Rated"; // Highest Rated, Lowest Price, Closest, Most Popular
-  const page = parseInt(searchParams.get("page") || "1", 10);
-  const limit = parseInt(searchParams.get("limit") || "10", 10);
+  const rawDest = searchParams.get("destination") || searchParams.get("location") || "";
+  const filter = searchParams.get("filter") || "All";
+  const sort = searchParams.get("sort") || "Closest";
+  const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10));
+  const limit = Math.min(25, Math.max(1, parseInt(searchParams.get("limit") || "10", 10)));
 
-  const cacheKey = `hotels:${destination.toLowerCase().trim()}`;
+  if (!rawDest.trim()) {
+    return NextResponse.json(
+      { success: false, error: "destination parameter is required" },
+      { status: 400 }
+    );
+  }
 
   try {
-    let guide = await cacheService.get<any>(cacheKey);
+    const cleanDest = extractCleanDestinationName(rawDest) || rawDest.trim();
+    const resolved = await resolveDestinationIdentity(cleanDest);
+    if (!resolved) {
+      return NextResponse.json(
+        { success: false, error: `Could not verify destination "${rawDest}"` },
+        { status: 404 }
+      );
+    }
 
-    if (!guide) {
-      guide = await DestinationService.generateDestinationGuide(destination);
-      if (guide?.hotels && guide.hotels.length > 0) {
-        await cacheService.set(cacheKey, guide, 60 * 60); // 1 hour
+    const cacheKey = `v2:hotels:${resolved.slug}`;
+    let hotels = await cacheService.get<any[]>(cacheKey);
+
+    if (!hotels) {
+      const [categorized, guide] = await Promise.all([
+        PlacesService.fetchCategorizedPlaces(resolved),
+        DestinationService.generateDestinationGuide(resolved.name).catch(() => null),
+      ]);
+
+      const verifiedMap = new Map(
+        (categorized.Hotels || []).map((v) => [v.name.toLowerCase().trim(), v])
+      );
+
+      const combined: any[] = [];
+      const seen = new Set<string>();
+
+      for (const v of categorized.Hotels || []) {
+        const key = v.name.toLowerCase().trim();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        combined.push({
+          id: v.id,
+          name: v.name,
+          type: v.subCategory || "Stay",
+          category: "Stay",
+          heroImage: v.image || guide?.heroImage || "",
+          rating: null,
+          reviewCount: null,
+          priceRange: "Check live booking rates",
+          priceValue: null,
+          address: v.address || `${resolved.name}, ${resolved.state}`,
+          distanceFromCenter: v.formattedDistance,
+          distanceKm: v.distanceKm,
+          amenities: ["Verified Coordinates"],
+          tags: [v.subCategory || "Stay", "Verified Location"],
+          verified: true,
+          officialWebsite: `https://www.google.com/maps/search/?api=1&query=${v.coordinates.lat},${v.coordinates.lng}`,
+        });
+      }
+
+      for (const h of guide?.hotels || []) {
+        const key = String(h.name || "").toLowerCase().trim();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const matched = verifiedMap.get(key);
+        combined.push({
+          id: `hotel-${resolved.slug}-${combined.length}-${key.replace(/[^a-z0-9]+/g, "-")}`,
+          name: h.name,
+          type: h.type || "Stay",
+          category: h.category || "Stay",
+          heroImage: h.image || guide?.heroImage || "",
+          rating: typeof h.rating === "number" && h.rating > 0 ? h.rating : null,
+          reviewCount: null,
+          priceRange: h.priceRange || "Check booking rates",
+          priceValue: null,
+          address: `${resolved.name}, ${resolved.state}`,
+          distanceFromCenter: matched?.formattedDistance || `${resolved.name} area`,
+          distanceKm: matched?.distanceKm ?? null,
+          amenities: Array.isArray(h.amenities) ? h.amenities : [],
+          tags: Array.isArray(h.tags) && h.tags.length > 0 ? h.tags : [h.type || "Stay"],
+          verified: Boolean(matched || h.verified),
+          officialWebsite: h.coordinates
+            ? `https://www.google.com/maps/search/?api=1&query=${h.coordinates.lat},${h.coordinates.lng}`
+            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                `${h.name} ${resolved.name}`
+              )}`,
+        });
+      }
+
+      hotels = combined;
+      if (hotels.length > 0) {
+        await cacheService.set(cacheKey, hotels, 60 * 60).catch(() => {});
       }
     }
 
-    let rawHotels = guide?.hotels || [];
-
-    // If guide returned fewer than 4 hotels, enrich with realistic hotel data
-    if (rawHotels.length < 4) {
-      rawHotels = [
-        {
-          name: `The Grand Heritage ${destination}`,
-          type: "Luxury",
-          category: "Stay",
-          rating: 4.9,
-          reviewCount: 342,
-          priceRange: "₹8,500 - ₹14,000 / night",
-          priceValue: 8500,
-          address: `Mall Road, ${destination}`,
-          distanceFromCenter: "0.5 km from City Center",
-          distanceFromAttractions: "1.2 km from main sights",
-          checkIn: "02:00 PM",
-          checkOut: "11:00 AM",
-          amenities: ["Free High-Speed Wi-Fi", "Heated Infinity Pool", "Mountain View Balcony", "Spa & Wellness", "Free Breakfast"],
-          tags: ["Luxury", "Couple", "Scenic View", "Spa"],
-          officialWebsite: `https://www.google.com/search?q=${encodeURIComponent("The Grand Heritage " + destination)}`,
-          image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?q=80&w=1000&auto=format&fit=crop",
-        },
-        {
-          name: `${destination} Valley Boutique Stay`,
-          type: "Mid Range",
-          category: "Stay",
-          rating: 4.7,
-          reviewCount: 189,
-          priceRange: "₹4,200 - ₹7,000 / night",
-          priceValue: 4200,
-          address: `Old Town Corridor, ${destination}`,
-          distanceFromCenter: "1.4 km from City Center",
-          distanceFromAttractions: "0.8 km from Old Town",
-          checkIn: "12:00 PM",
-          checkOut: "10:00 AM",
-          amenities: ["Wi-Fi", "Pet Friendly Garden", "Restaurant & Bar", "Parking", "Bonfire Evening"],
-          tags: ["Mid Range", "Pet Friendly", "Family", "Bonfire"],
-          officialWebsite: `https://www.google.com/search?q=${encodeURIComponent(destination + " Valley Boutique Stay")}`,
-          image: "https://images.unsplash.com/photo-1582719508461-905c673771fd?q=80&w=1000&auto=format&fit=crop",
-        },
-        {
-          name: `Backpackers & Explorers Hostel ${destination}`,
-          type: "Budget",
-          category: "Stay",
-          rating: 4.6,
-          reviewCount: 420,
-          priceRange: "₹1,200 - ₹2,500 / night",
-          priceValue: 1200,
-          address: `Riverside Road, ${destination}`,
-          distanceFromCenter: "2.1 km from City Center",
-          distanceFromAttractions: "0.5 km from River Trail",
-          checkIn: "01:00 PM",
-          checkOut: "11:00 AM",
-          amenities: ["Wi-Fi", "Co-Working Space", "Cafeteria", "Shared Kitchen", "Game Room"],
-          tags: ["Budget", "Solo", "Backpacker", "Workation"],
-          officialWebsite: `https://www.google.com/search?q=${encodeURIComponent("Backpackers Hostel " + destination)}`,
-          image: "https://images.unsplash.com/photo-1555854877-bab0e564b8d5?q=80&w=1000&auto=format&fit=crop",
-        },
-        {
-          name: `Pine & Snow Family Resort ${destination}`,
-          type: "Luxury",
-          category: "Stay",
-          rating: 4.8,
-          reviewCount: 260,
-          priceRange: "₹9,800 - ₹16,000 / night",
-          priceValue: 9800,
-          address: `Hillside Estate, ${destination}`,
-          distanceFromCenter: "3.0 km from City Center",
-          distanceFromAttractions: "2.0 km from Cable Car Station",
-          checkIn: "02:00 PM",
-          checkOut: "11:00 AM",
-          amenities: ["Kids Play Area", "Multi-Cuisine Dining", "Heated Rooms", "Valet Parking", "Mountain Tours"],
-          tags: ["Luxury", "Family", "Kid Friendly", "Resort"],
-          officialWebsite: `https://www.google.com/search?q=${encodeURIComponent("Pine & Snow Family Resort " + destination)}`,
-          image: "https://images.unsplash.com/photo-1571896349842-33c89424de2d?q=80&w=1000&auto=format&fit=crop",
-        },
-      ];
-    }
-
-    // Enrich existing raw hotels with missing detailed fields
-    let hotels = rawHotels.map((h: any, idx: number) => {
-      const rating = parseFloat(h.rating) || (4.5 + (idx % 4) * 0.1);
-      const type = h.type || (idx % 3 === 0 ? "Luxury" : idx % 3 === 1 ? "Mid Range" : "Budget");
-      const priceValue = h.priceValue || (type === "Luxury" ? 9500 : type === "Mid Range" ? 4500 : 1500);
-      const tags = Array.isArray(h.tags) && h.tags.length > 0 ? h.tags : [type, "Recommended", "Wi-Fi"];
-
-      return {
-        id: `hotel-${idx}-${(h.name || "stay").toLowerCase().replace(/\s+/g, "-")}`,
-        name: h.name,
-        heroImage: h.image || h.heroImage || "https://images.unsplash.com/photo-1566073771259-6a8506099945?q=80&w=1000&auto=format&fit=crop",
-        rating: Math.min(5, Math.max(4, rating)),
-        reviewCount: h.reviewCount || Math.floor(120 + (idx * 43) % 300),
-        priceRange: h.priceRange || h.price || `₹${priceValue.toLocaleString()} / night`,
-        priceValue,
-        address: h.address || h.location || `Central Promenade, ${destination}`,
-        distanceFromCenter: h.distanceFromCenter || `${(0.4 + idx * 0.6).toFixed(1)} km from City Center`,
-        distanceFromAttractions: h.distanceFromAttractions || `${(0.8 + idx * 0.5).toFixed(1)} km from key sights`,
-        checkIn: h.checkIn || "02:00 PM",
-        checkOut: h.checkOut || "11:00 AM",
-        amenities: h.amenities || ["High-Speed Wi-Fi", "Mountain View", "Breakfast Included", "Free Parking"],
-        tags,
-        officialWebsite: h.officialWebsite || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(h.name + " " + destination)}`,
-      };
-    });
-
-    // Filtering
+    let filtered = [...hotels];
     if (filter !== "All") {
       const f = filter.toLowerCase();
-      hotels = hotels.filter((h: any) => {
-        const typeMatch = h.type?.toLowerCase() === f;
+      filtered = filtered.filter((h: any) => {
+        const typeMatch = String(h.type || "").toLowerCase().includes(f);
         const tagMatch = h.tags?.some((t: string) => t.toLowerCase().includes(f));
-        const nameMatch = h.name.toLowerCase().includes(f);
+        const nameMatch = String(h.name || "").toLowerCase().includes(f);
         return typeMatch || tagMatch || nameMatch;
       });
     }
 
-    // Sorting
-    if (sort === "Highest Rated") {
-      hotels.sort((a: any, b: any) => b.rating - a.rating);
-    } else if (sort === "Lowest Price") {
-      hotels.sort((a: any, b: any) => a.priceValue - b.priceValue);
-    } else if (sort === "Closest") {
-      hotels.sort((a: any, b: any) => parseFloat(a.distanceFromCenter) - parseFloat(b.distanceFromCenter));
-    } else if (sort === "Most Popular") {
-      hotels.sort((a: any, b: any) => b.reviewCount - a.reviewCount);
+    if (sort === "Closest") {
+      filtered.sort((a: any, b: any) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
     }
 
-    // Pagination
     const startIndex = (page - 1) * limit;
-    const paginatedHotels = hotels.slice(startIndex, startIndex + limit);
+    const paginatedHotels = filtered.slice(startIndex, startIndex + limit);
 
     return NextResponse.json({
       success: true,
-      destination,
-      total: hotels.length,
+      destination: resolved.name,
+      total: filtered.length,
       page,
       limit,
-      hasMore: startIndex + limit < hotels.length,
+      hasMore: startIndex + limit < filtered.length,
       data: paginatedHotels,
     });
   } catch (error: any) {
-    console.error("❌ Hotel API Error:", error);
+    console.error("Hotel API Error:", error);
     return NextResponse.json(
       { success: false, error: error.message || "Failed to fetch hotels" },
       { status: 500 }

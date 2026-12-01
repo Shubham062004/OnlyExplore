@@ -10,6 +10,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Sparkles, TrendingUp, Heart, Compass, Clock, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuthIntent } from "@/components/auth";
+import { getDestinationUrl } from "@/lib/destinationRegistry";
 
 const RECOMMENDED = [
   { name: "Manali", image: "https://images.unsplash.com/photo-1626621341517-bbf3d9990a23?q=80&w=800&auto=format&fit=crop", rating: 4.9, season: "Oct - Feb", budget: "₹14,500", duration: "4 Days" },
@@ -62,7 +63,7 @@ function HomeContent() {
                 </div>
               </div>
               <Button
-                onClick={() => router.push(`/destination/${encodeURIComponent(continueTrip.destination.toLowerCase())}`)}
+                onClick={() => router.push(getDestinationUrl(continueTrip.destination))}
                 className="rounded-full font-black uppercase tracking-widest text-xs h-10 px-6 shrink-0"
               >
                 Continue Trip <ArrowRight className="w-4 h-4 ml-1" />

@@ -5,6 +5,7 @@ import {
   X, Copy, Check, Share2, Mail, Shield, UserCheck, Clock, Eye, Edit3, Lock, Globe, MessageSquare
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { getDestinationUrl } from "@/lib/destinationRegistry";
 
 interface ShareTripModalProps {
   trip: any;
@@ -55,7 +56,8 @@ export function ShareTripModal({ trip, isOpen, onClose }: ShareTripModalProps) {
   if (!isOpen || !trip) return null;
 
   const title = trip.title || trip.destination || "Travel Destination";
-  const shareUrl = `${typeof window !== "undefined" ? window.location.origin : ""}/destination/${encodeURIComponent((trip.destination || title).toLowerCase())}`;
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://onlyexplore.me";
+  const shareUrl = `${origin}${getDestinationUrl(trip.destination || title)}`;
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(shareUrl);

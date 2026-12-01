@@ -164,7 +164,7 @@ const FEATURED_DESTINATIONS = [
     name: "Jaipur",
     region: "Rajasthan",
     vibe: "Amer Fort, royal palaces, street food & artisan crafts",
-    image: "https://images.unsplash.com/photo-1609137144822-793318d1840b?q=80&w=600&auto=format&fit=crop",
+    image: "https://images.unsplash.com/photo-1599661046289-e31897846e41?q=80&w=600&auto=format&fit=crop",
     prompt: "Plan a 3-day royal heritage and food tour in Jaipur",
     badge: "Royal Heritage",
   },
@@ -172,13 +172,14 @@ const FEATURED_DESTINATIONS = [
 
 export default function OnlyExplore({ initialChatId }: { initialChatId?: string }) {
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
-  const [currentChatId, setCurrentChatId] = useState<string | null>(null);
+  const [currentChatId, setCurrentChatId] = useState<string | null>(initialChatId || null);
   const { data: session, status } = useSession();
   const [isLoading, setIsLoading] = useState(false);
   const [progressStep, setProgressStep] = useState<string | null>(null);
   const [progressPercent, setProgressPercent] = useState(30);
   const [refreshKey, setRefreshKey] = useState(0);
   const [isEditing, setIsEditing] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<{ message: string; prompt: string } | null>(null);
   const { toast } = useToast();
 
   // Version History State
@@ -188,6 +189,7 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
   const searchParams = useSearchParams();
   const router = useRouter();
   const hasAutoSubmittedRef = useRef(false);
+  const inFlightRef = useRef(false);
   const chatBottomRef = useRef<HTMLDivElement>(null);
 
   // Single unified smart prompt form
@@ -217,7 +219,7 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
   useEffect(() => {
     if (status === 'loading') return;
 
-    if (initialChatId && initialChatId !== currentChatId && status === 'authenticated') {
+    if (initialChatId && chatHistory.length === 0 && status === 'authenticated') {
       handleSelectChat(initialChatId, false);
     } else if (!initialChatId && !isLoading && chatHistory.length === 0 && !hasAutoSubmittedRef.current) {
       const dest = searchParams.get('destination') || '';
@@ -226,7 +228,9 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
       if (dest || promptParam) {
         hasAutoSubmittedRef.current = true;
         const exactPrompt = promptParam || `Plan a trip to ${dest}`;
-        router.replace('/chat', { scroll: false });
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', '/chat');
+        }
         handleSmartSubmit(exactPrompt);
       }
     }
@@ -267,7 +271,7 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
    */
   async function handleSmartSubmit(inputPrompt: string) {
     const query = inputPrompt.trim();
-    if (!query) return;
+    if (!query || inFlightRef.current || isLoading || isEditing) return;
 
     promptForm.reset();
 
@@ -282,12 +286,14 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
   }
 
   /**
-   * Generate brand new trip workspace
+   * Generate brand new trip workspace with strict timeout & recoverable error UI
    */
   async function generateNewItinerary(exactPrompt: string) {
+    inFlightRef.current = true;
+    setWorkspaceError(null);
     setIsLoading(true);
-    setProgressPercent(20);
-    setProgressStep("Analyzing destination & travel intelligence...");
+    setProgressPercent(25);
+    setProgressStep("Resolving destination coordinates & weather...");
 
     const userMessage: ChatMessage = {
       type: "user",
@@ -297,35 +303,41 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
 
     setChatHistory((prev) => [...prev, userMessage]);
 
-    // Progressive visual steps
     const timer1 = setTimeout(() => {
-      setProgressStep("Synchronizing live weather & scenic routes...");
-      setProgressPercent(50);
-    }, 1200);
+      setProgressStep("Fetching real places & regional advisories...");
+      setProgressPercent(55);
+    }, 1500);
 
     const timer2 = setTimeout(() => {
-      setProgressStep("Curating verified stays, cafes & daily timeline...");
-      setProgressPercent(80);
-    }, 2800);
+      setProgressStep("Assembling personalized day-by-day itinerary...");
+      setProgressPercent(85);
+    }, 3500);
+
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), 45000);
 
     try {
       const res = await fetch("/api/itinerary/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           destination: exactPrompt,
-          duration: '5 days',
-          budget: '50000',
+          duration: '4 days',
+          budget: '35000',
           interests: exactPrompt,
           plan: 'pro'
         }),
       });
 
-      const json = await res.json();
-      const result = json.success ? json.data : (json.data || json);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `Workspace setup failed (${res.status}).`);
+      }
 
+      const result = json.data;
       if (!result || !result.destination) {
-        throw new Error("Could not assemble itinerary workspace.");
+        throw new Error("Could not assemble itinerary workspace for this destination.");
       }
 
       setProgressPercent(100);
@@ -363,7 +375,9 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
               })
             ]);
             setRefreshKey((prev) => prev + 1);
-            router.replace(`/chat/${chatData._id}`, { scroll: false });
+            if (typeof window !== "undefined") {
+              window.history.replaceState(null, "", `/chat/${chatData._id}`);
+            }
           }
         } catch (e) {
           console.warn("Could not save chat to database:", e);
@@ -376,28 +390,44 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
       });
 
     } catch (error: any) {
+      const isTimeout = error?.name === "AbortError";
+      const errMsg = isTimeout
+        ? "Request timed out while generating your itinerary. Please retry."
+        : error?.message || "Failed to set up travel workspace. Please try again.";
       console.error("Error generating itinerary:", error);
+      setWorkspaceError({ message: errMsg, prompt: exactPrompt });
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          type: "bot",
+          content: `Could not generate workspace: ${errMsg}`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
       toast({
         variant: "destructive",
-        title: "Workspace Setup Fallback",
-        description: "Encountered a delay from external AI. Loading curated destination workspace...",
+        title: "Workspace Setup Failed",
+        description: errMsg,
       });
     } finally {
       clearTimeout(timer1);
       clearTimeout(timer2);
+      clearTimeout(abortTimer);
+      inFlightRef.current = false;
       setIsLoading(false);
       setProgressStep(null);
     }
   }
 
   /**
-   * Refine or edit existing trip
+   * Refine or edit existing trip with timeout guard
    */
   async function editExistingItinerary(editPrompt: string) {
     if (!currentItinerary) return;
 
+    inFlightRef.current = true;
     setIsEditing(true);
-    setProgressStep("Re-optimizing itinerary with new preferences...");
+    setProgressStep("Updating itinerary with your changes...");
 
     const userMessage: ChatMessage = {
       type: "user",
@@ -407,10 +437,14 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
 
     setChatHistory((prev) => [...prev, userMessage]);
 
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), 40000);
+
     try {
       const res = await fetch("/api/itinerary/edit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           itinerary: currentItinerary,
           currentItinerary,
@@ -418,9 +452,9 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
         }),
       });
 
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || "Failed to update itinerary");
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "Failed to update itinerary");
       }
 
       const updatedResult = json.data;
@@ -454,14 +488,16 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
         title: "Workspace Updated",
         description: "Applied your edits to the live itinerary timeline.",
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error("Edit failed:", err);
       toast({
         variant: "destructive",
-        title: "Edit Notice",
-        description: "Could not apply instant edits. You can customize cards directly in the timeline.",
+        title: "Edit Failed",
+        description: err?.name === "AbortError" ? "Refinement request timed out. Please retry." : (err?.message || "Could not apply edits."),
       });
     } finally {
+      clearTimeout(abortTimer);
+      inFlightRef.current = false;
       setIsEditing(false);
       setProgressStep(null);
     }
@@ -506,6 +542,8 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
   };
 
   const handleNewChat = () => {
+    inFlightRef.current = false;
+    setWorkspaceError(null);
     setChatHistory([]);
     setCurrentChatId(null);
     setVersionHistory([]);
@@ -888,26 +926,68 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
                   />
                 </div>
 
-                {/* Step Checklist Preview */}
+                {/* Dynamic Step Checklist Preview */}
                 <div className="w-full max-w-xs space-y-2.5 text-left text-xs bg-card/80 backdrop-blur-md p-4 rounded-2xl border border-border/70 shadow-xs">
-                  <div className="flex items-center gap-2.5 text-foreground font-medium">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                    <span>Destination Intelligence & Altitude</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 text-violet-600 font-medium">
-                    <div className="w-4 h-4 rounded-full border-2 border-violet-600 border-t-transparent animate-spin shrink-0" />
-                    <span>Synchronizing Weather & Routes</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 text-muted-foreground/70">
-                    <div className="w-4 h-4 rounded-full border border-border shrink-0" />
-                    <span>Day-by-Day Timeline & Stays</span>
-                  </div>
+                  {[
+                    { label: "Destination Identity & Coordinates", threshold: 45 },
+                    { label: "Weather & Verified Places Sync", threshold: 80 },
+                    { label: "Day-by-Day Timeline & Stays", threshold: 100 },
+                  ].map((step, i) => {
+                    const done = progressPercent >= step.threshold;
+                    const active = !done && (i === 0 || progressPercent >= [0, 45, 80][i]);
+                    return (
+                      <div
+                        key={step.label}
+                        className={`flex items-center gap-2.5 ${
+                          done
+                            ? "text-foreground font-medium"
+                            : active
+                              ? "text-violet-600 font-medium"
+                              : "text-muted-foreground/70"
+                        }`}
+                      >
+                        {done ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                        ) : active ? (
+                          <div className="w-4 h-4 rounded-full border-2 border-violet-600 border-t-transparent animate-spin shrink-0" />
+                        ) : (
+                          <div className="w-4 h-4 rounded-full border border-border shrink-0" />
+                        )}
+                        <span>{step.label}</span>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {/* Shimmering Outline Cards */}
                 <div className="grid grid-cols-2 gap-3 w-full opacity-40 blur-[0.5px]">
                   <Skeleton className="h-28 rounded-2xl" />
                   <Skeleton className="h-28 rounded-2xl" />
+                </div>
+              </div>
+            ) : workspaceError ? (
+              <div className="flex flex-col items-center justify-center min-h-full max-w-md mx-auto text-center p-6 space-y-5 animate-in fade-in">
+                <div className="w-14 h-14 rounded-2xl bg-destructive/10 text-destructive border border-destructive/20 flex items-center justify-center">
+                  <ShieldAlert className="w-7 h-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="font-bold text-lg text-foreground">Workspace Setup Interrupted</h3>
+                  <p className="text-xs text-muted-foreground leading-relaxed">{workspaceError.message}</p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <Button
+                    onClick={() => generateNewItinerary(workspaceError.prompt)}
+                    className="rounded-xl gap-2"
+                  >
+                    <RefreshCw className="w-4 h-4" /> Retry Setup
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => setWorkspaceError(null)}
+                    className="rounded-xl"
+                  >
+                    Back to Launchpad
+                  </Button>
                 </div>
               </div>
             ) : (

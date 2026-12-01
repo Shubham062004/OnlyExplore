@@ -152,8 +152,8 @@ export const TestDetailPage: React.FC<TestDetailPageProps> = ({
                 </>
               ) : (
                 <>
-                  <XCircle className="w-5 h-5 text-rose-500" />
-                  <span className="font-bold text-slate-900">Missing Keys</span>
+                  <AlertTriangle className="w-5 h-5 text-slate-500" />
+                  <span className="font-bold text-slate-900">Not Configured</span>
                 </>
               )}
             </div>
@@ -225,7 +225,7 @@ export const TestDetailPage: React.FC<TestDetailPageProps> = ({
 
           <div className="divide-y divide-slate-100">
             {requiredEnvVars.map((v) => {
-              const matched = result?.envStatus.find((e) => e.name === v.name);
+              const matched = result?.envStatus?.find((e) => e.name === v.name);
               const isConfigured = matched?.configured ?? false;
               return (
                 <div key={v.name} className="py-3 flex items-start justify-between gap-4">

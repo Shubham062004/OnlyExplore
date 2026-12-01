@@ -118,19 +118,8 @@ export async function parallelBatch<T>(
     executing.push(p);
 
     if (executing.length >= concurrency) {
-      await Promise.race(executing);
-      // Remove completed promises
-      const completed = executing.filter(e => {
-        // Check if promise is settled — we re-check by wrapping
-        let settled = false;
-        e.then(() => { settled = true; }).catch(() => { settled = true; });
-        return settled;
-      });
-      // Simplified: just await all when batch is full
-      if (executing.length >= concurrency) {
-        await Promise.all(executing);
-        executing.length = 0;
-      }
+      await Promise.all(executing);
+      executing.length = 0;
     }
   }
 

@@ -1,235 +1,233 @@
-import crypto from 'crypto';
-import { cacheService } from './cache.service';
-import { generateTravelItinerary, GenerateTravelItineraryInput, GenerateTravelItineraryOutput } from '@/ai/flows/generate-travel-itinerary';
-import { editItinerary, EditItineraryInput, EditItineraryOutput } from '@/ai/flows/edit-travel-itinerary';
-import { destinationMetadata } from '@/lib/destinations';
-import { getDestinationImages } from '@/lib/imageService';
+import crypto from "crypto";
+import { cacheService } from "./cache.service";
+import {
+  generateTravelItinerary,
+  GenerateTravelItineraryInput,
+  GenerateTravelItineraryOutput,
+} from "@/ai/flows/generate-travel-itinerary";
+import { editItinerary, EditItineraryInput, EditItineraryOutput } from "@/ai/flows/edit-travel-itinerary";
+import { extractCleanDestinationName } from "@/lib/destinationRegistry";
+import { resolveDestinationIdentity } from "@/lib/destinationResolver";
+import { PlacesService } from "./places.service";
+import { ImageService } from "./image.service";
+import { WeatherService } from "./weather.service";
 
 export class AiService {
   /**
-   * Cleans natural language prompt into a primary destination name
+   * Cleanly extracts canonical destination name from natural-language trip prompts
+   * without leaving dangling hyphens (fixes the "- kedarnath" bug).
    */
   static cleanDestination(inputDest: string): string {
-    if (!inputDest) return "India";
-    const cleaned = inputDest
-      .replace(/\b(plan|a|an|the|budget|friendly|trip|to|for|with|friends|family|honeymoon|vacation|tour|days?|luxury|best|cheap|guide|me|please)\b/gi, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return cleaned || inputDest;
+    return extractCleanDestinationName(inputDest) || inputDest?.trim() || "India";
   }
 
-  /**
-   * Generates a SHA256 hash of any input object to use as a cache key
-   */
   static hashInput(input: any): string {
-    const str = JSON.stringify(input);
-    return crypto.createHash('sha256').update(str).digest('hex');
+    return crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex");
   }
 
   /**
-   * Generate travel itinerary with prompt hashing, 1-day Redis caching, retries, and resilient fallback.
+   * Generate travel itinerary with versioned caching & retry handling.
+   * Never permanently caches degraded fallbacks.
    */
-  static async generateItinerary(input: GenerateTravelItineraryInput): Promise<GenerateTravelItineraryOutput> {
+  static async generateItinerary(
+    input: GenerateTravelItineraryInput
+  ): Promise<GenerateTravelItineraryOutput> {
     const cleanDest = this.cleanDestination(input.destination);
+    const resolved = await resolveDestinationIdentity(cleanDest).catch(() => null);
+    const displayDest = resolved?.name || cleanDest;
+
     const sanitizedInput: GenerateTravelItineraryInput = {
       ...input,
-      destination: cleanDest,
-      duration: input.duration || '5 days',
-      budget: input.budget || '50000',
-      interests: input.interests || 'Sightseeing, Local Culture & Food',
-      plan: input.plan || 'pro',
+      destination: displayDest,
+      duration: input.duration || "4 days",
+      budget: input.budget || "30000",
+      interests: input.interests || "Sightseeing, Local Culture & Food",
+      plan: input.plan || "pro",
     };
 
     const inputHash = this.hashInput({
-      destination: cleanDest.toLowerCase(),
+      destination: (resolved?.slug || displayDest).toLowerCase(),
       duration: sanitizedInput.duration,
       budget: sanitizedInput.budget,
       interests: sanitizedInput.interests,
       plan: sanitizedInput.plan,
     });
-    const cacheKey = `itinerary:${inputHash}`;
+    const cacheKey = `v2:itinerary:${inputHash}`;
 
-    // 1. Check Cache
     const cached = await cacheService.get<GenerateTravelItineraryOutput>(cacheKey);
-    if (cached) {
-      console.log(`[AiService] Cache hit for itinerary: ${cleanDest}`);
+    if (cached && cached.days?.length > 0) {
       return cached;
     }
 
-    // 2. Execution with retries (Up to 2 attempts for faster responsiveness)
     let lastError: any = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        console.log(`[AiService] Generating itinerary for "${cleanDest}" (Attempt ${attempt}/2)...`);
         const result = await generateTravelItinerary(sanitizedInput);
         if (result && result.days && result.days.length > 0) {
-          // 3. Cache the successful result for 1 day
-          await cacheService.set(cacheKey, result, 86400);
+          await cacheService.set(cacheKey, result, 24 * 60 * 60);
           return result;
         }
-      } catch (err) {
+      } catch (err: any) {
         lastError = err;
-        console.warn(`[AiService] Attempt ${attempt} failed:`, err);
+        console.warn(`[AiService] Attempt ${attempt} failed:`, err?.message || err);
+        if (String(err?.message || "").toLowerCase().includes("timed out")) {
+          break;
+        }
       }
     }
 
-    // 3. Resilient Curated Fallback (Prevents 503 / 500 crashes when external AI is unavailable)
-    console.warn(`[AiService] AI service unavailable for "${cleanDest}". Generating curated workspace fallback...`);
-    const fallbackResult = await this.generateCuratedFallback(sanitizedInput);
-    await cacheService.set(cacheKey, fallbackResult, 3600);
-    return fallbackResult;
+    // Build real grounded fallback ONLY for resolvable destinations (do not cache as AI plan)
+    if (resolved) {
+      return this.generateCuratedFallback(sanitizedInput);
+    }
+    throw lastError || new Error(`Unable to generate itinerary for "${input.destination}".`);
   }
 
   /**
-   * Synthesize a rich destination itinerary when external AI model is temporarily rate limited or 503.
+   * Builds a grounded fallback itinerary using verified OpenTripMap/Wikipedia places and live weather
+   * without fabricating fake hotel ratings, fake prices, or canyon fallback photos.
    */
-  static async generateCuratedFallback(input: GenerateTravelItineraryInput): Promise<GenerateTravelItineraryOutput> {
-    const dest = this.cleanDestination(input.destination);
-    const metaKey = Object.keys(destinationMetadata).find(
-      (k) => dest.toLowerCase().includes(k) || k.includes(dest.toLowerCase())
-    );
-    const meta = metaKey ? destinationMetadata[metaKey] : null;
-    const images = await getDestinationImages(dest).catch(() => ({
-      heroImage: "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?q=80&w=1000",
-      popularPlaces: [],
-      nearby: []
-    }));
+  static async generateCuratedFallback(
+    input: GenerateTravelItineraryInput
+  ): Promise<GenerateTravelItineraryOutput> {
+    const cleanDest = this.cleanDestination(input.destination);
+    const resolved = await resolveDestinationIdentity(cleanDest).catch(() => null);
+    const dest = resolved?.name || cleanDest;
 
-    const durationDays = parseInt(input.duration.replace(/\D/g, ''), 10) || 5;
-    const budgetNum = parseInt(input.budget.replace(/[^\d]/g, ''), 10) || 45000;
+    const [categorized, gallery, weather] = await Promise.all([
+      resolved ? PlacesService.fetchCategorizedPlaces(resolved).catch(() => null) : Promise.resolve(null),
+      resolved ? ImageService.fetchDestinationGallery(resolved).catch(() => null) : Promise.resolve(null),
+      WeatherService.getWeatherForDestination(dest, resolved?.coordinates).catch(() => null),
+    ]);
 
-    const days = [
-      {
-        day: 1,
-        theme: `Arrival & Welcome to ${dest}`,
-        morning: [{ name: `Check-in & Morning Refresh`, description: `Arrive in ${dest}, settle into your accommodation and soak in the initial ambiance.` }],
-        afternoon: [{ name: `Scenic Local Promenade & Cafes`, description: `Stroll through the town center, visit artisanal cafes, and savor local regional delicacies.` }],
-        evening: [{ name: `Sunset Viewpoint & Welcome Dinner`, description: `Catch panoramic golden hour views over ${dest} followed by traditional dinner.` }],
-        cost: Math.round(budgetNum * 0.15),
-        travelTips: "Keep light woolens or comfortable walking footwear ready for the first evening.",
-      },
-      {
-        day: 2,
-        theme: `Heritage, Culture & Highlights`,
-        morning: [{ name: `Signature Landmark Exploration`, description: `Visit the most prominent heritage attraction and cultural monuments in ${dest}.` }],
-        afternoon: [{ name: `Local Craft & Artisan Bazaar`, description: `Explore vibrant local markets, discover handmade crafts, and sample authentic street cuisine.` }],
-        evening: [{ name: `Riverside / Valley Stroll`, description: `Relax by scenic natural lookouts with peaceful views and regional dinner.` }],
-        cost: Math.round(budgetNum * 0.22),
-        travelTips: "Hire a verified local guide or use auto-rickshaws for hassle-free commute.",
-      },
-      {
-        day: 3,
-        theme: `Nature Escapes & Outdoor Adventure`,
-        morning: [{ name: `Scenic Nature Trail & Viewpoints`, description: `Early morning excursion to renowned trails, forest walks, and sweeping panoramic peaks.` }],
-        afternoon: [{ name: `Hidden Waterfalls & Valley Cafes`, description: `Unwind by serene streams or hillside terraces enjoying locally brewed tea/coffee.` }],
-        evening: [{ name: `Bonfire & Stargazing Experience`, description: `Enjoy evening leisure with local music, warm hospitality, and traditional cuisine.` }],
-        cost: Math.round(budgetNum * 0.25),
-        travelTips: "Carry a reusable water bottle and power bank for the outdoor day.",
-      },
-      {
-        day: 4,
-        theme: `Local Secrets & Spiritual Haven`,
-        morning: [{ name: `Historic Monasteries & Sacred Sites`, description: `Discover tranquil spiritual centers and historic architecture unique to the region.` }],
-        afternoon: [{ name: `Tea Estate / Countryside Walk`, description: `Walk among lush plantations, interact with local growers, and enjoy curated tastings.` }],
-        evening: [{ name: `Celebratory Fine Dining`, description: `Indulge in a signature culinary experience highlighting authentic regional specialties.` }],
-        cost: Math.round(budgetNum * 0.20),
-        travelTips: "Respect local customs and photography guidelines at spiritual landmarks.",
-      },
-      {
-        day: 5,
-        theme: `Farewell & Souvenir Treasures`,
-        morning: [{ name: `Sunrise Photography & Leisure Brunch`, description: `Capture final photos of morning mist over ${dest} and enjoy a relaxed breakfast.` }],
-        afternoon: [{ name: `Handicrafts Shopping & Packing`, description: `Pick up famous regional teas, spices, textiles, and handcrafted souvenirs.` }],
-        evening: [{ name: `Departure Journey`, description: `Head to the transit terminal with unforgettable memories of ${dest}.` }],
-        cost: Math.round(budgetNum * 0.18),
-        travelTips: "Keep luggage receipts and booking documents handy for departure.",
-      },
-    ].slice(0, Math.max(3, durationDays));
+    const durationDays = Math.min(Math.max(parseInt(input.duration.replace(/\D/g, ""), 10) || 4, 2), 7);
+    const budgetNum = parseInt(input.budget.replace(/[^\d]/g, ""), 10) || 25000;
+    const attractions = categorized?.Attractions || [];
+    const food = categorized?.Food || [];
+    const hotels = categorized?.Hotels || [];
+    const medical = categorized?.Medical || [];
+
+    const days = Array.from({ length: durationDays }, (_, idx) => {
+      const spotA = attractions[idx * 2];
+      const spotB = attractions[idx * 2 + 1];
+      const cafe = food[idx];
+
+      return {
+        day: idx + 1,
+        theme:
+          idx === 0
+            ? `Arrival & Exploration in ${dest}`
+            : idx === durationDays - 1
+              ? `Final Highlights & Departure`
+              : `${dest} Discovery — Day ${idx + 1}`,
+        morning: [
+          {
+            name: spotA ? spotA.name : `Morning orientation around ${dest}`,
+            description:
+              spotA?.description ||
+              `Explore iconic landmarks in ${dest}${resolved?.state ? `, ${resolved.state}` : ""}.`,
+          },
+        ],
+        afternoon: [
+          {
+            name: spotB ? spotB.name : cafe ? `Lunch near ${cafe.name}` : `Local heritage walk in ${dest}`,
+            description:
+              spotB?.description || `Discover neighborhood viewpoints, markets, and local cuisine.`,
+          },
+        ],
+        evening: [
+          {
+            name: cafe ? `Dinner at ${cafe.name}` : `Evening leisure & local dining in ${dest}`,
+            description: `Relax and sample authentic regional flavors in ${dest}.`,
+          },
+        ],
+        cost: Math.round(budgetNum / durationDays),
+        travelTips: resolved?.seasonalAdvisory || "Verify local opening hours and transit before setting out.",
+      };
+    });
+
+    const heroImage = gallery?.heroImage || "";
 
     return {
       destination: dest,
       duration: durationDays,
       budget: budgetNum,
-      interests: ["Sightseeing", "Local Culture", "Nature & Scenery", "Photography"],
+      interests: String(input.interests || "Sightseeing")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
       tripOverview: {
-        bestTime: "September to May",
-        currency: "INR (₹)",
-        visa: "Indian Domestic / E-Visa for International Travelers",
-        language: "Hindi, English & Regional Dialects",
-        averageTemperature: meta ? `${meta.temp.min}°C – ${meta.temp.max}°C` : "18°C – 26°C",
+        bestTime: resolved?.bestSeason || "Check seasonal weather",
+        currency: resolved?.country === "India" ? "INR (₹)" : "Local Currency",
+        language: "Local & English",
+        averageTemperature: weather
+          ? `${weather.temperature}°C (Live)`
+          : resolved?.temp
+            ? `${resolved.temp.min}°C – ${resolved.temp.max}°C`
+            : "Varies seasonally",
       },
       budgetBreakdown: {
-        flights: Math.round(budgetNum * 0.30),
+        flights: Math.round(budgetNum * 0.25),
         hotels: Math.round(budgetNum * 0.35),
         food: Math.round(budgetNum * 0.15),
-        activities: Math.round(budgetNum * 0.12),
-        transport: Math.round(budgetNum * 0.08),
+        activities: Math.round(budgetNum * 0.15),
+        transport: Math.round(budgetNum * 0.10),
         total: budgetNum,
       },
       days,
-      hotels: [
-        { name: `${dest} Heritage Retreat & Homestay`, type: "Budget", rating: "4.6", location: "Central Town" },
-        { name: `${dest} Valley View Resort & Spa`, type: "Mid-range", rating: "4.8", location: "Scenic Hillside" },
-        { name: `The Grand Pines Luxury Estate`, type: "Luxury", rating: "4.9", location: "Exclusive Panoramic Ridge" },
-      ],
-      restaurants: [
-        { name: "The Mountain Mist Cafe", cuisine: "Local & Continental Fusion" },
-        { name: "Heritage Rasoi", cuisine: "Authentic Regional Thali" },
-        { name: "Cloud Nine Rooftop Lounge", cuisine: "Woodfired Oven & Mocktails" },
-      ],
+      hotels: hotels.slice(0, 4).map((h) => ({
+        name: h.name,
+        type: "Mid-range" as const,
+        location: h.formattedDistance || dest,
+      })),
+      restaurants: food.slice(0, 4).map((f) => ({
+        name: f.name,
+        cuisine: f.subCategory || "Local",
+      })),
       emergencyInfo: {
-        emergencyNumber: "112 / 108",
-        hospital: `${dest} Civil Hospital & Trauma Centre`,
-        embassy: "Nearest Consular Services: New Delhi",
+        emergencyNumber: resolved?.country === "India" ? "112 / 108" : "Local Emergency Number",
+        hospital: medical[0]?.name || "Check nearest hospital in Map Explorer",
       },
       totalCost: budgetNum,
-      notes: `Curated personalized itinerary for ${dest}. Tailored for ${input.interests || 'friends and group travel'}.`,
+      notes: resolved?.seasonalAdvisory || `Verified POI-anchored plan for ${dest}. AI summary temporarily degraded.`,
       packingChecklist: [
-        "Comfortable walking / trekking shoes",
-        "Layered light woolens / jacket for evening",
-        "Sunscreen, sunglasses, and wide-brim hat",
-        "Personal medical kit & motion sickness meds",
-        "High-capacity power bank & camera",
+        "Valid government photo ID & digital copies",
+        "Weather-appropriate layers & walking footwear",
+        "First-aid essentials, hydration bottle & power bank",
       ],
       travelEssentials: [
-        "Government ID (Aadhaar / Passport)",
-        "UPI payment apps & some physical cash",
-        "Offline maps downloaded on smartphone",
-        "Pre-booked local transport / cab contact",
+        "Verify transit schedules ahead of departure",
+        "Carry local cash backup where mobile network is sparse",
       ],
-      healthSafety: [
-        "Stay hydrated and avoid unbottled water outdoors",
-        "Check local weather alerts before high-altitude excursions",
-      ],
-      heroImage: images.heroImage,
+      healthSafety: resolved?.seasonalAdvisory ? [resolved.seasonalAdvisory] : [],
+      heroImage,
       images: {
-        hero: images.heroImage,
-        popularPlaces: images.popularPlaces,
-        nearby: images.nearby,
+        hero: heroImage,
+        popularPlaces: [],
+        nearby: [],
       },
     };
   }
 
-  /**
-   * Edit travel itinerary with retries.
-   */
   static async editItinerary(input: EditItineraryInput): Promise<EditItineraryOutput> {
     let lastError: any = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        console.log(`[AiService] Editing itinerary (Attempt ${attempt}/2)...`);
         const result = await editItinerary(input);
-        if (result) {
-          return result;
-        }
-      } catch (err) {
+        if (result) return result;
+      } catch (err: any) {
         lastError = err;
-        console.warn(`[AiService] Edit attempt ${attempt} failed:`, err);
+        console.warn(`[AiService] Edit attempt ${attempt} failed:`, err?.message || err);
+        if (String(err?.message || "").toLowerCase().includes("timed out")) {
+          break;
+        }
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
       }
     }
-    throw lastError || new Error("AI itinerary editing failed after 2 attempts.");
+    throw lastError || new Error("AI itinerary editing failed after retries.");
   }
 }
 
 export default AiService;
-
