@@ -107,7 +107,7 @@ export interface SocialProvider {
    * @param limit - Maximum number of results
    * @returns Normalized content items
    */
-  searchContent(entity: DestinationEntity, limit?: number): Promise<NormalizedSocialContent[]>;
+  searchContent(entity: DestinationEntity, limit?: number, query?: string): Promise<NormalizedSocialContent[]>;
 
   /**
    * Get trending/popular content for a destination.

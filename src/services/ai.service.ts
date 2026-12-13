@@ -69,8 +69,9 @@ export class AiService {
         }
       } catch (err: any) {
         lastError = err;
+        const msg = String(err?.message || err).toLowerCase();
         console.warn(`[AiService] Attempt ${attempt} failed:`, err?.message || err);
-        if (String(err?.message || "").toLowerCase().includes("timed out")) {
+        if (msg.includes("timed out") || msg.includes("429") || msg.includes("quota")) {
           break;
         }
       }

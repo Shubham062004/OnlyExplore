@@ -34,7 +34,7 @@ const SOURCE_CONFIDENCE: Record<SocialPlatform, number> = {
   google_places: 85, // Official structured data
   unsplash: 70,      // High-quality curated photos, no engagement data
   pexels: 65,        // Stock content, no engagement data
-  instagram: 80,     // Would be high if available
+  instagram: 80,
   tiktok: 75,        // Would be high if available
   pinterest: 60,     // Would be moderate if available
 };

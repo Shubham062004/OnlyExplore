@@ -6,7 +6,7 @@
  * weather, verified images, AI itinerary generation/refinement, caching, security IDORs, and /test center.
  */
 
-const BASE = process.env.TEST_BASE_URL || "http://localhost:3099";
+const BASE = process.env.TEST_BASE_URL || "http://localhost:3428";
 
 const MANDATORY_DESTINATIONS = [
   { name: "Kedarnath", lat: 30.7352, lng: 79.0669 },

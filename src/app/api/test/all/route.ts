@@ -3,6 +3,7 @@ import { NormalizedTestResult } from '@/lib/testCenter/types';
 
 import { GET as testYoutube } from '../youtube/route';
 import { GET as testGemini } from '../gemini/route';
+import { GET as testBluesMinds } from '../bluesminds/route';
 import { GET as testPlaces } from '../google-places/route';
 import { GET as testMapbox } from '../mapbox/route';
 import { GET as testUnsplash } from '../unsplash/route';
@@ -34,50 +35,8 @@ export async function GET(req: NextRequest) {
   const testSuite: TestRunnerEntry[] = [
     { id: 'youtube', name: 'YouTube Data API v3', run: testYoutube },
     { id: 'gemini', name: 'Google Gemini AI', run: testGemini },
-    {
-      id: 'instagram',
-      name: 'Instagram Graph API',
-      run: async (r) => {
-        const res = await testInstagram(new NextRequest(new URL('/api/test/instagram?action=auth', r.url)));
-        const data = await res.json();
-        const hasToken = !!process.env.INSTAGRAM_ACCESS_TOKEN;
-        const normalized: NormalizedTestResult = {
-          success: data.success ?? false,
-          service: 'Instagram Graph API',
-          category: 'Social Media',
-          configured: hasToken,
-          authenticated: data.ok ?? false,
-          reachable: data.status !== undefined,
-          httpStatus: data.status ?? (hasToken ? 200 : 400),
-          responseTimeMs: data.durationMs ?? 0,
-          testedAt: new Date().toISOString(),
-          resultSummary: data.success
-            ? 'Instagram Graph API authentication verified.'
-            : (data.error || 'Instagram credentials not configured in environment.'),
-          envStatus: [
-            {
-              name: 'INSTAGRAM_ACCESS_TOKEN',
-              configured: !!process.env.INSTAGRAM_ACCESS_TOKEN,
-              required: true,
-              description: 'Meta Graph API User/Page Access Token',
-            },
-            {
-              name: 'INSTAGRAM_USER_ID',
-              configured: !!process.env.INSTAGRAM_USER_ID,
-              required: true,
-              description: 'Instagram Professional Account ID',
-            },
-          ],
-          error: data.success ? null : {
-            code: String(data.status || 'NOT_CONFIGURED'),
-            message: data.error || 'Credentials not configured',
-            category: 'CONFIGURATION',
-            likelyCause: data.likelyCause || 'Missing Instagram Graph API token in .env',
-          },
-        };
-        return NextResponse.json(normalized);
-      },
-    },
+    { id: 'bluesminds', name: 'BluesMinds AI', run: testBluesMinds },
+    { id: 'instagram', name: 'Apify Instagram Scraper', run: testInstagram },
     { id: 'google-places', name: 'Google Places API', run: testPlaces },
     { id: 'mapbox', name: 'Mapbox Navigation', run: testMapbox },
     { id: 'unsplash', name: 'Unsplash Images', run: testUnsplash },

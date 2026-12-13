@@ -22,6 +22,7 @@ import {
   CANONICAL_DESTINATIONS,
   extractCleanDestinationName,
 } from "@/lib/destinationRegistry";
+import { callBluesMindsJson, generateWithAiFallback } from "@/lib/bluesminds";
 
 const createRecommendationSchema = () =>
   z.object({
@@ -534,16 +535,7 @@ export class DestinationService {
       );
 
     try {
-      const [output, enrichedNearby, enrichedSimilar] = await Promise.all([
-        Promise.race([
-          ai
-            .generate({
-              model: "googleai/gemini-2.5-flash",
-              config: {
-                temperature: 0.4,
-                thinkingConfig: { thinkingBudget: 0 },
-              },
-              prompt: `
+      const guidePromptText = `
 Create an accurate, grounded travel guide for "${resolved.name}" (${resolved.state}, ${resolved.country}) tailored for a "${tripType}" trip during ${currentMonth}.
 
 VERIFIED DESTINATION FACTS (DO NOT CHANGE LOCATION OR COORDINATES):
@@ -572,20 +564,44 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
 5. Include practical honest seasonal warnings (e.g. if Kedarnath is closed in winter Nov-April or road ends at Gaurikund 16 km uphill).
 6. For localTransport, accurately describe real how-to-reach and local transit (e.g. Gaurikund trek/pony/heli for Kedarnath; MO Bus / auto / rail for Bhubaneswar).
 7. Return ONLY a valid JSON object with keys: destination, hero ({ title, description }), quickFacts ({ altitude, bestTime, temperature, location }), popularPlaces ([{ name, description, tags, imageQuery, category, duration, bestTime }]), activities ([{ name, description, price, location, season, difficulty, intensity, imageQuery, category, duration, bestFor, timing }]), hotels ([{ name, description, type, priceRange, imageQuery, amenities, bestFor, category }]), itinerary ([{ day, title, places, vibe, duration, schedule }]), rentals ([{ name, type, cost, location, bestFor, imageQuery }]), nearbyDestinations, similarDestinations, travelTips ([{ category, tips }]), packingGuide ([{ category, items }]), safetyAlerts ([{ type, message, severity }]), vibeCategory, hiddenGems, localFood, cafes, nightlife, shopping, events, localTransport.
-            `,
-            output: { format: "json" },
-          })
-            .then((res) => {
-              const parsed = DestinationGuideSchema.safeParse(res.output);
-              return parsed.success ? parsed.data : null;
+      `;
+
+      const [guideResult, enrichedNearby, enrichedSimilar] = await Promise.all([
+        generateWithAiFallback<RawGuide | null>({
+          flowName: "destinationGuide",
+          bluesmindsCall: () =>
+            callBluesMindsJson<RawGuide>({
+              prompt: guidePromptText,
+              schema: DestinationGuideSchema,
+              temperature: 0.4,
+              maxTokens: 3200,
+              timeoutMs: 25000,
             }),
-          new Promise<null>((_, reject) =>
-            setTimeout(() => reject(new Error("Destination guide AI generation timed out")), 22000)
-          ),
-        ]),
+          geminiCall: () =>
+            Promise.race([
+              ai
+                .generate({
+                  model: "googleai/gemini-2.5-flash",
+                  config: {
+                    temperature: 0.4,
+                    thinkingConfig: { thinkingBudget: 0 },
+                  },
+                  prompt: guidePromptText,
+                  output: { format: "json" },
+                })
+                .then((res) => {
+                  const parsed = DestinationGuideSchema.safeParse(res.output);
+                  return parsed.success ? parsed.data : null;
+                }),
+              new Promise<null>((_, reject) =>
+                setTimeout(() => reject(new Error("Destination guide AI generation timed out")), 22000)
+              ),
+            ]),
+        }),
         enrichNearbyWithThumbs(canonicalNearby),
         enrichNearbyWithThumbs(canonicalSimilar),
       ]);
+      const output = guideResult.data;
 
       if (!output) {
         return this.buildFallback(resolved.name, resolved, categorized, weather, gallery, enrichedNearby, enrichedSimilar);

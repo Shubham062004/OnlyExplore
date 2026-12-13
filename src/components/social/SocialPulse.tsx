@@ -37,7 +37,7 @@ export function SocialPulse({ destination }: SocialPulseProps) {
     try {
       const res = await fetch(
         `/api/social/trending?destination=${encodeURIComponent(destination)}`,
-        { signal: AbortSignal.timeout(15000) }
+        { signal: AbortSignal.timeout(65_000) }
       );
 
       if (!res.ok) {

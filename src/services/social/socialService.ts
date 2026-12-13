@@ -34,11 +34,12 @@ import { InstagramProvider } from './providers/instagramProvider';
 import { TikTokProvider } from './providers/tiktokProvider';
 
 /** All registered providers */
+const instagramProvider = new InstagramProvider();
 const providers: SocialProvider[] = [
   new YouTubeProvider(),
   new UnsplashProvider(),
   new PexelsProvider(),
-  new InstagramProvider(),
+  instagramProvider,
   new TikTokProvider(),
 ];
 
@@ -59,7 +60,7 @@ export async function getTrendingSocialContent(
 ): Promise<SocialPulseResponse> {
   const startTime = Date.now();
   const normalizedDest = destination.trim().toLowerCase();
-  const cacheKey = `social:pulse:${normalizedDest}`;
+  const cacheKey = `social:pulse:${instagramProvider.isAvailable() ? 'apify' : 'base'}:${normalizedDest}`;
 
   // ── 1. Check cache ──────────────────────────────────────────────────────
   try {
@@ -150,7 +151,7 @@ export async function getTrendingSocialContent(
     },
     generatedAt: new Date().toISOString(),
     cached: false,
-    ttlSeconds: TRENDING_CACHE_TTL,
+    ttlSeconds: providerResults.some((result) => result.provider === instagramProvider.getProviderName() && result.status === 'error') ? ERROR_COOLDOWN_TTL : TRENDING_CACHE_TTL,
     items: topResults,
     providers: [
       ...providerResults.map((r) => ({
@@ -171,7 +172,7 @@ export async function getTrendingSocialContent(
 
   // ── 7. Cache ────────────────────────────────────────────────────────────
   if (topResults.length > 0) {
-    cacheService.set(cacheKey, response, TRENDING_CACHE_TTL).catch(() => {});
+    cacheService.set(cacheKey, response, response.ttlSeconds).catch(() => {});
   }
 
   const totalLatency = Date.now() - startTime;
@@ -196,7 +197,7 @@ export async function searchSocialContent(
   const startTime = Date.now();
   const normalizedDest = destination.trim().toLowerCase();
   const normalizedQuery = query.trim().toLowerCase();
-  const cacheKey = `social:search:${normalizedDest}:${normalizedQuery.replace(/\s+/g, '_')}`;
+  const cacheKey = `social:search:${instagramProvider.isAvailable() ? 'apify' : 'base'}:${normalizedDest}:${normalizedQuery.replace(/\s+/g, '_')}`;
 
   // ── 1. Check cache ──────────────────────────────────────────────────────
   try {
@@ -234,7 +235,7 @@ export async function searchSocialContent(
     availableProviders.map(async (provider): Promise<ProviderResult> => {
       const providerStart = Date.now();
       try {
-        const items = await provider.searchContent(entity, MAX_RESULTS);
+        const items = await provider.searchContent(entity, MAX_RESULTS, query);
         return {
           provider: provider.getProviderName(),
           status: 'success',
@@ -273,7 +274,7 @@ export async function searchSocialContent(
     destination: { name: entity.name, country: entity.country },
     generatedAt: new Date().toISOString(),
     cached: false,
-    ttlSeconds: SEARCH_CACHE_TTL,
+    ttlSeconds: providerResults.some((result) => result.provider === instagramProvider.getProviderName() && result.status === 'error') ? ERROR_COOLDOWN_TTL : SEARCH_CACHE_TTL,
     items: topResults,
     providers: providerResults.map((r) => ({
       name: r.provider,
@@ -285,7 +286,7 @@ export async function searchSocialContent(
   };
 
   if (topResults.length > 0) {
-    cacheService.set(cacheKey, response, SEARCH_CACHE_TTL).catch(() => {});
+    cacheService.set(cacheKey, response, response.ttlSeconds).catch(() => {});
   }
 
   metrics.trackSocialPulse('search', destination, false, Date.now() - startTime, topResults.length);

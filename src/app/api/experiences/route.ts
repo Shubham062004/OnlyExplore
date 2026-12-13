@@ -5,6 +5,7 @@ import { applyRateLimit } from "@/lib/rateLimit";
 import { resolveDestinationIdentity } from "@/lib/destinationResolver";
 import { extractCleanDestinationName } from "@/lib/destinationRegistry";
 import { ai } from "@/ai/genkit";
+import { callBluesMindsChat, generateWithAiFallback } from "@/lib/bluesminds";
 
 /**
  * EXPERIENCES & ACTIVITIES API
@@ -93,8 +94,21 @@ export async function GET(req: NextRequest) {
     if ((budget || duration || interests || groupSize) && deduplicated.length > 0) {
       try {
         const prompt = `Given a traveler visiting ${resolved.name} with Budget=${budget}, Duration=${duration}, Interests=${interests}, GroupSize=${groupSize}, recommend up to 2 highlights from: ${JSON.stringify(deduplicated.map((d) => d.name))}. Keep it to 2 concise sentences.`;
-        const res = await ai.generate({ prompt });
-        aiRecommendation = res.text || null;
+        const { data } = await generateWithAiFallback({
+          flowName: "experiencesRecommendation",
+          bluesmindsCall: async () => {
+            const res = await callBluesMindsChat({ prompt, temperature: 0.4, maxTokens: 400, timeoutMs: 12000 });
+            return { data: res.text, model: res.model, durationMs: res.durationMs };
+          },
+          geminiCall: async () => {
+            const res = await ai.generate({
+              prompt,
+              config: { temperature: 0.4, thinkingConfig: { thinkingBudget: 0 } },
+            });
+            return res.text || "";
+          },
+        });
+        aiRecommendation = data || null;
       } catch {
         // Optional AI hint
       }

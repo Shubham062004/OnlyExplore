@@ -13,6 +13,7 @@ import { extractCleanDestinationName } from '@/lib/destinationRegistry';
 import { resolveDestinationIdentity } from '@/lib/destinationResolver';
 import { PlacesService } from '@/services/places.service';
 import { ImageService } from '@/services/image.service';
+import { callBluesMindsJson, generateWithAiFallback } from '@/lib/bluesminds';
 
 const GenerateTravelItineraryInputSchema = z.object({
   destination: z.string().describe('The desired travel destination.'),
@@ -171,26 +172,18 @@ const GeminiItineraryOutputSchema = z.object({
 
 export type GenerateTravelItineraryOutput = z.infer<typeof ItinerarySchema>;
 
-const PromptInputSchema = GenerateTravelItineraryInputSchema.extend({
-  weatherInfo: z.string().optional(),
-  coordinatesInfo: z.string().optional(),
-  verifiedPlacesInfo: z.string().optional(),
-  seasonalAdvisory: z.string().optional(),
-  offlineLink: z.string().optional(),
-});
-
-const prompt = ai.definePrompt({
-  name: 'generateTravelItineraryPrompt',
-  model: 'googleai/gemini-2.5-flash',
-  config: {
-    temperature: 0.4,
-    thinkingConfig: { thinkingBudget: 0 },
-  },
-  input: { schema: PromptInputSchema },
-  output: {
-    format: 'json',
-  },
-  prompt: `
+function buildItineraryPrompt(params: {
+  destination: string;
+  duration: string;
+  budget: string;
+  interests: string;
+  coordinatesInfo: string;
+  weatherInfo: string;
+  seasonalAdvisory: string;
+  verifiedPlacesInfo: string;
+  offlineLink: string;
+}): string {
+  return `
 You are an expert travel planner creating a realistic, geographically accurate itinerary.
 
 Return ONLY a valid JSON object matching this exact structure (no markdown or commentary):
@@ -223,25 +216,26 @@ Return ONLY a valid JSON object matching this exact structure (no markdown or co
 }
 
 Grounded Location Facts:
-- Destination: {{destination}}
-- Duration: {{duration}}
-- Budget: {{budget}}
-- Interests: {{interests}}
-- Coordinates: {{coordinatesInfo}}
-- Weather Telemetry: {{weatherInfo}}
-- Seasonal & Access Advisory: {{seasonalAdvisory}}
-- Verified Nearby Places (OpenTripMap/OSM/Wikipedia): {{verifiedPlacesInfo}}
-- Offline Map Link: {{offlineLink}}
+- Destination: ${params.destination}
+- Duration: ${params.duration}
+- Budget: ${params.budget}
+- Interests: ${params.interests}
+- Coordinates: ${params.coordinatesInfo}
+- Weather Telemetry: ${params.weatherInfo}
+- Seasonal & Access Advisory: ${params.seasonalAdvisory}
+- Verified Nearby Places (OpenTripMap/OSM/Wikipedia): ${params.verifiedPlacesInfo}
+- Offline Map Link: ${params.offlineLink}
 
 STRICT RULES:
 - Duration must be a NUMBER (days).
 - Budget must be a realistic NUMBER in INR (convert USD using 1 USD = 88.7 INR).
-- ONLY include landmarks, stays, restaurants, and hospitals belonging to {{destination}}. Never include landmarks from unrelated cities or invent fake ratings.
+- ONLY include landmarks, stays, restaurants, and hospitals belonging to ${params.destination}. Never include landmarks from unrelated cities or invent fake ratings.
 - Populate EACH day with structured 'morning', 'afternoon', and 'evening' arrays (and optional 'theme', 'cost', 'travelTips').
 - Include practical tripOverview, proportional budgetBreakdown matching the total budget, hotels, restaurants, emergencyInfo (realistic India helpline 112/108 + local hospital), packingChecklist, and travelEssentials.
+- Keep activity descriptions concise (1 short sentence per activity).
 - Always incorporate any Seasonal & Access Advisory into 'notes' and 'healthSafety'.
-`,
-});
+`;
+}
 
 const generateTravelItineraryFlow = ai.defineFlow(
   {
@@ -293,20 +287,45 @@ const generateTravelItineraryFlow = ai.defineFlow(
           : '';
 
       sendChunk('Crafting personalized day-by-day itinerary...');
-      const { output } = await Promise.race([
-        prompt({
-          ...input,
-          destination: displayDest,
-          weatherInfo,
-          coordinatesInfo,
-          verifiedPlacesInfo,
-          seasonalAdvisory,
-          offlineLink,
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('AI itinerary generation timed out after 22s')), 22000)
-        ),
-      ]);
+      const itineraryPromptText = buildItineraryPrompt({
+        destination: displayDest,
+        duration: input.duration,
+        budget: input.budget,
+        interests: input.interests,
+        coordinatesInfo,
+        weatherInfo,
+        seasonalAdvisory,
+        verifiedPlacesInfo,
+        offlineLink,
+      });
+
+      const { data: output } = await generateWithAiFallback({
+        flowName: 'generateTravelItinerary',
+        bluesmindsCall: () =>
+          callBluesMindsJson<Record<string, any>>({
+            prompt: itineraryPromptText,
+            temperature: 0.4,
+            maxTokens: 3200,
+            timeoutMs: 28000,
+          }),
+        geminiCall: async () => {
+          const res = await Promise.race([
+            ai.generate({
+              model: 'googleai/gemini-2.5-flash',
+              config: {
+                temperature: 0.4,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+              prompt: itineraryPromptText,
+              output: { format: 'json' },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('AI itinerary generation timed out after 20s')), 20000)
+            ),
+          ]);
+          return res.output as Record<string, any>;
+        },
+      });
 
       if (!output || typeof output !== 'object' || !Array.isArray(output.days) || output.days.length === 0) {
         throw new Error('AI failed to generate a valid structured itinerary.');

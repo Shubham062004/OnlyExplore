@@ -10,6 +10,7 @@
 
 import {ai} from '@/ai/genkit';
 import {z} from 'genkit';
+import {callBluesMindsChat, generateWithAiFallback} from '@/lib/bluesminds';
 
 const SummarizeItineraryInputSchema = z.string().describe('The travel itinerary to summarize.');
 export type SummarizeItineraryInput = z.infer<typeof SummarizeItineraryInputSchema>;
@@ -35,7 +36,22 @@ const summarizeItineraryFlow = ai.defineFlow(
     outputSchema: SummarizeItineraryOutputSchema,
   },
   async itinerary => {
-    const {output} = await summarizeItineraryPrompt(itinerary);
-    return output!;
+    const {data} = await generateWithAiFallback({
+      flowName: 'summarizeItinerary',
+      bluesmindsCall: async () => {
+        const res = await callBluesMindsChat({
+          prompt: `Summarize the following travel itinerary in a concise and informative way:\n\n${itinerary}`,
+          temperature: 0.4,
+          maxTokens: 700,
+          timeoutMs: 12000,
+        });
+        return { data: res.text, model: res.model, durationMs: res.durationMs };
+      },
+      geminiCall: async () => {
+        const {output} = await summarizeItineraryPrompt(itinerary);
+        return output!;
+      },
+    });
+    return data;
   }
 );

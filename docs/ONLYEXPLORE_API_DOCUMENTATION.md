@@ -48,4 +48,4 @@
 ## 5. Social & Diagnostics Endpoints
 
 - `/api/social/trending?destination=...`, `/api/social/search?destination=...&q=...`
-- `/api/test/all` and `/api/test/{youtube,gemini,instagram,google-places,mapbox,unsplash,pexels,cloudinary,weather,mongodb,redis,email,sms,turnstile,google-auth,stripe,currency,openroute,opentripmap}` (`instagram` supports `action=auth`, `openroute` uses `POST /v2/directions/driving-car`)
+- `/api/test/all` and `/api/test/{youtube,gemini,instagram,google-places,mapbox,unsplash,pexels,cloudinary,weather,mongodb,redis,email,sms,turnstile,google-auth,stripe,currency,openroute,opentripmap}` (`instagram` checks Apify configuration, `openroute` uses `POST /v2/directions/driving-car`)

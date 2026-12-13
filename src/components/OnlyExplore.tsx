@@ -314,7 +314,7 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
     }, 3500);
 
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 45000);
+    const abortTimer = setTimeout(() => controller.abort(), 55000);
 
     try {
       const res = await fetch("/api/itinerary/generate", {
@@ -438,7 +438,7 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
     setChatHistory((prev) => [...prev, userMessage]);
 
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 40000);
+    const abortTimer = setTimeout(() => controller.abort(), 50000);
 
     try {
       const res = await fetch("/api/itinerary/edit", {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { ai } from "@/ai/genkit";
 import { z } from "genkit";
 import { ImageService } from "@/services/image.service";
+import { callBluesMindsJson, generateWithAiFallback } from "@/lib/bluesminds";
 
 const ChatResponseSchema = z.object({
   text: z.string().optional(),
@@ -49,35 +50,48 @@ export async function POST(req: NextRequest) {
       ? "Assume a group size of 4 since friends were mentioned without a specific number." 
       : "";
 
-    const { output } = await ai.generate({
-      model: "googleai/gemini-2.5-flash",
-      config: {
-        temperature: 0.4,
-        thinkingConfig: { thinkingBudget: 0 },
-      },
-      prompt: `
-        You are LuxeTravel AI, an expert travel planner. 
-        User query: "${message}"
-        ${groupSizeText}
-        
-        Generate a structured itinerary-based response including:
-        - A day-wise plan
-        - Activities
-        - Budget suggestions
-        - Hotels
-        - Travel tips
+    const promptText = `
+      You are OnlyExplore AI, an expert travel planner.
+      User query: "${message}"
+      ${groupSizeText}
 
-        In the 'text' field, provide the detailed day-wise itinerary, budget breakdown, and travel tips formatted nicely with line breaks.
-        In the 'places' array, include the specific locations to visit.
-        In the 'hotel' object, include a recommended stay.
-        
-        Keep descriptions concise and engaging.
-        Include location (e.g. "North Goa, India"), bestTime (e.g. "Oct-Mar"), weather (e.g. "28°C Sunny"), and an array of activities for each item.
-        Ratings should be between 4.0 and 5.0.
-        Tags can be like "Iconic", "Heritage", "Nature", "Adventure", "Luxury Stay".
-        For "imageQuery", provide specific keywords like "Lakshman Jhula Rishikesh bridge".
-      `,
-      output: { schema: ChatResponseSchema }
+      Generate a structured itinerary-based JSON response matching:
+      {
+        "text": "detailed day-wise plan, budget breakdown, and travel tips formatted cleanly",
+        "places": [{ "type": "place", "name": string, "description": string, "tag": string, "location": string, "bestTime": string, "weather": string, "activities": string[], "imageQuery": string }],
+        "hotel": { "type": "hotel", "name": string, "description": string, "price": string, "tag": string, "location": string, "bestTime": string, "weather": string, "activities": string[], "imageQuery": string }
+      }
+
+      Keep descriptions concise and accurate to the requested city.
+      For "imageQuery", provide specific landmarks/city keywords.
+    `;
+
+    const { data: output, provider } = await generateWithAiFallback({
+      flowName: "legacyChat",
+      bluesmindsCall: () =>
+        callBluesMindsJson<z.infer<typeof ChatResponseSchema>>({
+          prompt: promptText,
+          schema: ChatResponseSchema,
+          temperature: 0.4,
+          maxTokens: 2200,
+          timeoutMs: 18000,
+        }),
+      geminiCall: async () => {
+        const res = await ai.generate({
+          model: "googleai/gemini-2.5-flash",
+          config: {
+            temperature: 0.4,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+          prompt: promptText,
+          output: { format: "json" },
+        });
+        const validated = ChatResponseSchema.safeParse(res.output);
+        if (!validated.success) {
+          throw new Error("Gemini chat output invalid.");
+        }
+        return validated.data;
+      },
     });
 
     if (!output) {
@@ -103,6 +117,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       text: output.text,
+      provider,
       places: enrichedPlaces.length > 0 ? enrichedPlaces : undefined,
       hotel: enrichedHotel
     });

@@ -4,6 +4,7 @@ import { ai } from '@/ai/genkit';
 import { z } from 'genkit';
 import { metrics } from '@/lib/metrics';
 import { logger } from '@/lib/logger';
+import { callBluesMindsJson, generateWithAiFallback } from '@/lib/bluesminds';
 
 const createActivityListSchema = () =>
   z
@@ -72,14 +73,7 @@ const editItineraryFlow = ai.defineFlow(
   async (input) => {
     const startTime = Date.now();
     try {
-      const { output } = await Promise.race([
-        ai.generate({
-          model: 'googleai/gemini-2.5-flash',
-          config: {
-            temperature: 0.3,
-            thinkingConfig: { thinkingBudget: 0 },
-          },
-          prompt: `You are a travel expert modifying an existing structured itinerary.
+      const promptText = `You are a travel expert modifying an existing structured itinerary.
 Output ONLY a valid JSON object matching this exact structure (no markdown fences):
 {
   "updatedItinerary": {
@@ -115,13 +109,35 @@ Instructions:
 2. Preserve 'morning', 'afternoon', 'evening', and 'theme' on every day object.
 3. Keep realistic INR costs ($1 = ₹88.7) and update 'budgetBreakdown' / 'totalCost' consistently if duration or budget changes.
 4. Never invent unrelated businesses or landmarks from other cities.
-`,
-          output: { format: 'json' },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('AI itinerary edit timed out after 22s')), 22000)
-        ),
-      ]);
+`;
+
+      const { data: output } = await generateWithAiFallback({
+        flowName: 'editItinerary',
+        bluesmindsCall: () =>
+          callBluesMindsJson({
+            prompt: promptText,
+            temperature: 0.3,
+            maxTokens: 3200,
+            timeoutMs: 25000,
+          }),
+        geminiCall: async () => {
+          const res = await Promise.race([
+            ai.generate({
+              model: 'googleai/gemini-2.5-flash',
+              config: {
+                temperature: 0.3,
+                thinkingConfig: { thinkingBudget: 0 },
+              },
+              prompt: promptText,
+              output: { format: 'json' },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('AI itinerary edit timed out after 22s')), 22000)
+            ),
+          ]);
+          return res.output;
+        },
+      });
 
       const rawObj = (output as any)?.updatedItinerary ? output : { updatedItinerary: output };
       const parsed = z.object({ updatedItinerary: ItinerarySchema }).safeParse(rawObj);
