@@ -3,21 +3,28 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import User from "@/models/User";
 import bcrypt from "bcryptjs";
-import mongoose from "mongoose";
+import { connectDB } from "@/lib/mongodb";
 
 export async function PUT(req: Request) {
     try {
         const session = await getServerSession(authOptions);
 
-        if (!session?.user?.email) {
+        const userId = session?.user?.id;
+        if (!userId) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
 
-        const body = await req.json();
+        const body = await req.json().catch(() => null);
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return NextResponse.json({ error: "Invalid profile update" }, { status: 400 });
+        }
+        if (Object.keys(body).some(key => key === "role" || key.startsWith("plan"))) {
+            return NextResponse.json({ error: "Profile updates cannot change account access" }, { status: 400 });
+        }
         const { name, image, currentPassword, newPassword, twoFactorEnabled, twoFactorMethods } = body;
 
-        await mongoose.connect(process.env.MONGODB_URI as string);
-        const user = await User.findOne({ email: session.user.email });
+        await connectDB();
+        const user = await User.findById(userId);
 
         if (!user) {
             return NextResponse.json({ error: "User not found" }, { status: 404 });

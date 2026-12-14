@@ -5,10 +5,17 @@ import { providerQuality } from "@/lib/qualityChecks";
 import { recordTelemetry, providerErrorCode } from "@/lib/aiTelemetry";
 import { authOptions } from "@/lib/auth";
 
-export async function getAdminAccess() {
+type AdminActor = { id: string };
+async function getAdminActor(): Promise<{ status: 200; actor: AdminActor } | { status: 401 | 403 }> {
   const session = await getServerSession(authOptions);
-  if (!session?.user) return 401;
-  return (session.user as { role?: string }).role === "admin" ? 200 : 403;
+  if (!session?.user) return { status: 401 };
+  const { role, id } = session.user;
+  if (role !== "admin" || !id) return { status: 403 };
+  return { status: 200, actor: { id } };
+}
+
+export async function getAdminAccess() {
+  return (await getAdminActor()).status;
 }
 
 export async function requireAdminPage(callbackUrl: string) {
@@ -36,10 +43,10 @@ function scrubDiagnostic(result: Record<string, unknown>) {
   return scrub(result) as Record<string, unknown>;
 }
 
-export function adminApi(handler: (req: NextRequest) => Promise<NextResponse>) {
+export function adminApi(handler: (req: NextRequest, actor: AdminActor) => Promise<NextResponse>) {
   return async (req: NextRequest) => {
-    const access = await getAdminAccess();
-    if (access !== 200) return NextResponse.json({ error: access === 401 ? "Unauthorized" : "Forbidden" }, { status: access });
+    const access = await getAdminActor();
+    if (access.status !== 200) return NextResponse.json({ error: access.status === 401 ? "Unauthorized" : "Forbidden" }, { status: access.status });
     const origin = req.headers.get("origin");
     const allowedOrigin = process.env.NEXTAUTH_URL ? new URL(process.env.NEXTAUTH_URL).origin : req.nextUrl.origin;
     if (req.headers.get("sec-fetch-site") === "cross-site" || (req.method !== "GET" && origin && origin !== allowedOrigin)) {
@@ -47,7 +54,7 @@ export function adminApi(handler: (req: NextRequest) => Promise<NextResponse>) {
     }
     const feature = req.nextUrl.pathname.replace(/^\/api\/test\//, "");
     const started = Date.now();
-    const response = await handler(req);
+    const response = await handler(req, access.actor);
     if (!req.nextUrl.pathname.startsWith("/api/test/") || feature === "all") return response;
     const result = await response.clone().json().catch(() => null);
     const expectedLocation = req.nextUrl.searchParams.get("city") || "Shimla";

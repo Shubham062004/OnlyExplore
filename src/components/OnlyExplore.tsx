@@ -365,7 +365,6 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
           duration: (exactPrompt.match(/\b(\d{1,2})[ -]days?\b/i)?.[1] || "4") + " days",
           budget: exactPrompt.match(/(?:₹|\bINR\s+)([0-9,]+)\b/i)?.[1].replaceAll(",", "") || "35000",
           interests: exactPrompt,
-          plan: 'pro'
         }),
       });
 

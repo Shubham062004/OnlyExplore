@@ -4,6 +4,7 @@ import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { extractCleanDestinationName } from "@/lib/destinationRegistry";
 import { getConversationContext } from "@/lib/conversationContext";
+import { isPremiumUser } from "@/lib/userPlans";
 import { AiService } from "@/services/ai.service";
 
 const requestSchema = z.object({
@@ -11,7 +12,6 @@ const requestSchema = z.object({
   duration: z.string().max(150).optional(),
   budget: z.string().max(150).optional(),
   interests: z.string().max(10000).optional(),
-  plan: z.string().max(50).optional(),
   chatId: z.string().optional(),
   travelDates: z.union([z.string(), z.array(z.string()).max(14), z.object({ start: z.string(), end: z.string() })]).optional(),
   travelers: z.number().int().positive().optional(),
@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
     const context = [previous, explicit.join("\n")].filter(Boolean).join("\n");
     const result = await AiService.generateItinerary({
       ...body, duration: body.duration || "4 days", budget: body.budget || "30000",
-      interests: body.interests || body.destination, context,
+      interests: body.interests || body.destination, context, plan: isPremiumUser(session?.user) ? "premium" : "free",
     }, userId);
     return NextResponse.json({ success: true, data: result });
   } catch {

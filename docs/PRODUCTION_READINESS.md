@@ -4,7 +4,7 @@
 
 ## Google OAuth
 
-OnlyExplore uses NextAuth v4.24.13 with the App Router Google provider. The authorization request itself was traced on both public hostnames. Vercel returns HTTP 308 from `https://onlyexplore.me/api/auth/csrf` to `https://www.onlyexplore.me/api/auth/csrf`. A CSRF-backed sign-in POST on `www` then sent Google this exact value:
+OnlyExplore uses NextAuth v4.24.13 with the App Router Google provider. The authorization request itself was traced on both public hostnames. Vercel returns HTTP 308 from `https://onlyexplore.me/api/auth/csrf` to `https://www.onlyexplore.me/api/auth/csrf`. A CSRF-backed sign-in POST on `www` then sent Google the following exact callback.
 
 ```text
 https://www.onlyexplore.me/api/auth/callback/google
@@ -14,7 +14,7 @@ Google Cloud has the apex callback registered. The hostname difference explains 
 
 ### Production configuration
 
-1. In Vercel **Project Settings → Domains**, assign `onlyexplore.me` directly to Production. Change the `www.onlyexplore.me` alias to redirect to `onlyexplore.me`. The current redirect runs in the opposite direction.
+1. In Vercel **Project Settings → Domains**, assign `onlyexplore.me` directly to Production. Change the `www.onlyexplore.me` alias to redirect to `onlyexplore.me`. The current redirect runs in the opposite direction. A browser with a host-only session cookie for `www` may need to sign in again on the apex.
 2. In the **Production** environment set `NEXTAUTH_URL=https://onlyexplore.me`. Keep the existing server-only `NEXTAUTH_SECRET`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`. The Google credentials must belong to the OAuth client that already has the approved callback. This project uses the NextAuth v4 variable names.
 3. Redeploy and run `node scripts/check-google-oauth.mjs https://onlyexplore.me`. Then authorize a Google test account through the existing login page. Verify the callback completes, the account and session persist, logout clears the session, and Google error handling returns to sign-in.
 
@@ -83,7 +83,9 @@ Ordinary cache entries use process-local memory and their original loaders durin
 | TypeScript | `npm run typecheck -- --incremental false` passed. |
 | Automated tests | 14 passed. Coverage includes exact and semantic hits, expiry, invalidation, malformed values, coalescing, Redis failure fallback, credential precedence, structured JSON, same-Gemini fallback, quota and credential handling, weather freshness and deterministic itinerary actions. |
 | Scoped ESLint | Passed on the new Gemini adapter, router, diagnostics, cache service and test scripts with the temporary Next.js 15 rule set. |
-<!-- runtime-results -->
+| Production build | `npm run build` passed, with MongoDB connected during the build. |
+| Local Google authorization | The rebuilt app sent `http://localhost:9002/api/auth/callback/google` with OAuth state and PKCE. The local HTTP cookie policy matched localhost. |
+| Chromium regression | Six checks passed on the rebuild. These covered the existing sign-in form, valid admin and normal credentials, rejection of invalid admin credentials, role protection, signed-in home/destination/chat/trips/profile, and deterministic travel APIs. Full Google account consent and callback verification remain pending. |
 
 ## Files changed in this phase
 

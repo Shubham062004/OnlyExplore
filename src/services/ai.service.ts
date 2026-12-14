@@ -46,7 +46,7 @@ export class AiService {
       duration: input.duration || "4 days",
       budget: input.budget || "30000",
       interests: input.interests || "Sightseeing, Local Culture & Food",
-      plan: input.plan || "pro",
+      plan: input.plan === "pro" ? "premium" : input.plan || "free",
     };
 
     const inputHash = this.hashInput({

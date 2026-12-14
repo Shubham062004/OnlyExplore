@@ -1,8 +1,7 @@
 "use client";
 
 import { useSession } from "next-auth/react";
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { planLabel } from "@/lib/userPlans";
 
 export default function ProfilePage() {
     const { data: session } = useSession();
@@ -31,14 +30,14 @@ export default function ProfilePage() {
                     <div className="font-semibold text-zinc-300 w-24">Status</div>
                     <div>
                         <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                            FULL PREMIUM ACCESS (FREE)
+                            {session.user.role === "admin" ? "Administrator" : session.user.plan ? planLabel[session.user.plan] : "Plan unavailable"}
                         </span>
                     </div>
                 </div>
             </div>
 
             <div className="pt-6 border-t border-zinc-800">
-                <h2 className="text-xl font-semibold mb-4 text-zinc-100">Features Unlocked</h2>
+                <h2 className="text-xl font-semibold mb-4 text-zinc-100">Available features</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm text-zinc-400">
                     <div className="p-4 bg-zinc-900/30 rounded-lg border border-zinc-800/50">
                         <h3 className="font-bold text-zinc-200 mb-1">🗺️ Interactive Maps</h3>

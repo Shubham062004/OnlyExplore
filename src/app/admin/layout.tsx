@@ -3,7 +3,7 @@ import { requireAdminPage } from "@/lib/adminAccess";
 
 const tabs = [
   ["/admin", "Overview"], ["/admin/ai-monitor", "Models"], ["/admin/cache", "Cache"],
-  ["/admin/api-tests", "API tests"], ["/admin/quality", "Quality"], ["/admin/logs", "Request logs"],
+  ["/admin/users", "Users"], ["/admin/api-tests", "API tests"], ["/admin/quality", "Quality"], ["/admin/logs", "Request logs"],
 ];
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {

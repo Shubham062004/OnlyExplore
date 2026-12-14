@@ -4,6 +4,8 @@ import GoogleProvider from "next-auth/providers/google";
 import bcrypt from "bcryptjs";
 import { connectDB } from "@/lib/mongodb";
 import User from "@/models/User";
+import { findEmailAccount, normalizeEmail, provisionGoogleAccount } from "@/lib/userAccounts";
+import { materializeLegacyPlan, readUserPlan } from "@/lib/userPlanStore";
 import { metrics } from "@/lib/metrics";
 import { applyRateLimit } from "@/lib/rateLimit";
 import { authorizeAdmin, isAdminEmail, isAdminSession } from "@/lib/adminIdentity";
@@ -22,7 +24,10 @@ export const authOptions: NextAuthOptions = {
         otp: { label: "OTP", type: "text" },
       },
       async authorize(credentials) {
-        const { emailOrPhone, password, otp } = credentials as any;
+        const { password, otp } = credentials ?? {};
+        const input = credentials?.emailOrPhone?.trim() ?? "";
+        const isEmail = input.includes("@");
+        const emailOrPhone = isEmail ? normalizeEmail(input) : input;
 
         if (!emailOrPhone || !password) {
           metrics.trackAuthAttempt("credentials", false);
@@ -42,10 +47,7 @@ export const authOptions: NextAuthOptions = {
 
         await connectDB();
         
-        const isEmail = emailOrPhone.includes("@");
-        const query = isEmail ? { email: emailOrPhone } : { phone: emailOrPhone };
-
-        const user = await User.findOne(query);
+        const user = isEmail ? await findEmailAccount(emailOrPhone) : await User.findOne({ phone: emailOrPhone });
 
         if (!user || (!user.password)) {
           metrics.trackAuthAttempt("credentials", false);
@@ -96,14 +98,17 @@ export const authOptions: NextAuthOptions = {
           }
         }
 
+        if (user.plan !== "free" && user.plan !== "premium") await materializeLegacyPlan(user._id.toString());
+        if (!user.authProviders?.includes("credentials")) {
+          await User.updateOne({ _id: user._id }, { $addToSet: { authProviders: "credentials" } });
+        }
         metrics.trackAuthAttempt("credentials", true, user._id.toString());
         return {
           id: user._id.toString(),
           email: user.email,
           phone: user.phone,
           name: user.name,
-          role: user.role,
-          plan: "pro",
+          role: "user",
           emailVerified: user.emailVerified || false,
           phoneVerified: user.phoneVerified || false,
           twoFactorEnabled: user.twoFactorEnabled || false,
@@ -116,21 +121,14 @@ export const authOptions: NextAuthOptions = {
     async signIn({ user, account, profile }) {
       if (account?.provider === "google") {
         if (!user.email || (!profile || !("email_verified" in profile) || profile.email_verified !== true) || isAdminEmail(user.email)) return false;
-        const email = user.email.trim().toLowerCase();
+        const googleId = account.providerAccountId;
+        if (!googleId || googleId.length > 255) return false;
         try {
           await connectDB();
-          let dbUser = await User.findOne({ email });
-          if (!dbUser) {
-            dbUser = await User.create({
-              name: user.name || "Traveler",
-              email,
-              image: user.image,
-              emailVerified: true,
-              role: "user",
-            });
-          }
+          const dbUser = await provisionGoogleAccount({ email: user.email, googleId, name: user.name, image: user.image });
           user.id = dbUser._id.toString();
-          (user as { role?: string }).role = "user";
+          Object.assign(user, { role: "user", emailVerified: true, phone: dbUser.phone, phoneVerified: dbUser.phoneVerified,
+            twoFactorEnabled: dbUser.twoFactorEnabled, twoFactorMethods: dbUser.twoFactorMethods });
         } catch {
           console.error("Google account provisioning failed");
           return false;
@@ -152,7 +150,6 @@ export const authOptions: NextAuthOptions = {
       if (user) {
         token.id = user.id || token.sub;
         token.adminSignature = (user as { adminSignature?: string }).adminSignature;
-        token.plan = "pro";
         token.phone = (user as any).phone;
         token.emailVerified = (user as any).emailVerified || false;
         token.phoneVerified = (user as any).phoneVerified || false;
@@ -167,14 +164,15 @@ export const authOptions: NextAuthOptions = {
         token.id = token.sub;
       }
       token.role = isAdminSession(token.id, token.adminSignature) ? "admin" : "user";
+      delete token.plan;
       return token;
     },
     async session({ session, token }) {
       if (session.user) {
         const userId = (token.id || token.sub) as string;
-        (session.user as any).id = userId;
-        (session.user as any).role = (token.role as string) || "user";
-        (session.user as any).plan = "pro";
+        session.user.id = userId;
+        session.user.role = token.role === "admin" ? "admin" : "user";
+        if (session.user.role === "user") session.user.plan = await readUserPlan(userId);
         (session.user as any).phone = token.phone as string | undefined;
         (session.user as any).emailVerified = token.emailVerified as boolean;
         (session.user as any).phoneVerified = token.phoneVerified as boolean;

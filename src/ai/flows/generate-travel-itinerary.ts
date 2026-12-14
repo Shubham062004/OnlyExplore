@@ -22,7 +22,7 @@ const GenerateTravelItineraryInputSchema = z.object({
   budget: z.string().describe('The budget for the trip (e.g., "$1000", "₹80000").'),
   interests: z.string().describe('Comma-separated interests (e.g., "history, food").'),
   context: z.string().optional(),
-  plan: z.string().optional().describe('User plan: free or pro'),
+  plan: z.enum(['free', 'premium', 'pro']).optional().describe('Account plan supplied by the server'),
 });
 
 export type GenerateTravelItineraryInput = z.infer<typeof GenerateTravelItineraryInputSchema>;

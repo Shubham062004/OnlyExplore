@@ -24,8 +24,6 @@ export function ProfileModal({ children }: { children: React.ReactNode }) {
     const initialPhone = (session?.user as any)?.phone || "";
     const emailVerified = (session?.user as any)?.emailVerified || false;
     const phoneVerified = (session?.user as any)?.phoneVerified || false;
-    const role = (session?.user as any)?.role || "free";
-    const plan = (session?.user as any)?.plan || "free";
     const initialTwoFactorEnabled = (session?.user as any)?.twoFactorEnabled || false;
     const initialTwoFactorMethods = (session?.user as any)?.twoFactorMethods || [];
 

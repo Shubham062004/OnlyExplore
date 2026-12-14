@@ -5,6 +5,8 @@ import User from "@/models/User";
 import { logger } from "@/lib/logger";
 import { applyRateLimit } from "@/lib/rateLimit";
 import { verifyCaptcha } from "@/lib/captcha";
+import { findEmailAccount, isDuplicateUserError, normalizeEmail } from "@/lib/userAccounts";
+import { newAccountPlan } from "@/lib/userPlans";
 import { isAdminEmail } from "@/lib/adminIdentity";
 
 export async function POST(req: Request) {
@@ -45,10 +47,8 @@ export async function POST(req: Request) {
     await connectDB();
 
     const isEmail = rawIdentifier.includes("@");
-    const identifier = isEmail ? rawIdentifier.toLowerCase() : rawIdentifier;
-    const query = isEmail ? { email: identifier } : { phone: identifier };
-
-    const existingUser = await User.findOne(query).lean();
+    const identifier = isEmail ? normalizeEmail(rawIdentifier) : rawIdentifier;
+    const existingUser = isEmail ? await findEmailAccount(identifier) : await User.exists({ phone: identifier });
     if (existingUser) {
       return NextResponse.json(
         { error: "User already exists with that identifier." },
@@ -57,19 +57,14 @@ export async function POST(req: Request) {
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const newUserData: any = {
+    const newUserData = {
       name: String(name || "").trim() || "Explorer",
       password: hashedPassword,
       role: "user",
+      authProviders: ["credentials"],
+      ...newAccountPlan(),
+      ...(isEmail ? { email: identifier, emailVerified: false } : { phone: identifier, phoneVerified: false }),
     };
-
-    if (isEmail) {
-      newUserData.email = identifier;
-      newUserData.emailVerified = false;
-    } else {
-      newUserData.phone = identifier;
-      newUserData.phoneVerified = false;
-    }
 
     const newUser = await User.create(newUserData);
 
@@ -78,7 +73,10 @@ export async function POST(req: Request) {
       { status: 201 }
     );
   } catch (error) {
-    logger.error("Signup failed", { error: (error as any).message });
+    if (isDuplicateUserError(error) || (error instanceof Error && error.message === "Ambiguous email account")) {
+      return NextResponse.json({ error: "User already exists with that identifier." }, { status: 400 });
+    }
+    logger.error("Signup failed");
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }
 }

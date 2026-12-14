@@ -1,5 +1,7 @@
 "use client";
 
+import { planLabel } from "@/lib/userPlans";
+
 import { useEffect, useState, useCallback } from "react";
 import { useSession, signOut } from "next-auth/react";
 import { MessageSquare, Plus, LogOut, Menu, X, Sparkles, Loader2 } from "lucide-react";
@@ -144,7 +146,7 @@ export function Sidebar({
                     <Sparkles className="h-3 w-3 text-white" />
                   </div>
                   <span className="text-sm font-bold bg-gradient-to-r from-amber-400 to-orange-500 bg-clip-text text-transparent">
-                    Premium Status
+                    {session.user?.role === "admin" ? "Administrator" : session.user?.plan ? `${planLabel[session.user.plan]} Plan` : "Account Plan"}
                   </span>
                 </div>
               </button>
