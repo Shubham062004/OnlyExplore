@@ -15,7 +15,7 @@ export async function sendSMS({ to, body }: SMSPayload) {
   const TWILIO_PHONE_NUMBER = process.env.TWILIO_PHONE_NUMBER;
 
   if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_PHONE_NUMBER) {
-    logger.warn(`[Mock SMS] To: ${to} | Body: ${body}`);
+    logger.warn("Mock SMS delivery");
     return { success: true, mocked: true };
   }
 

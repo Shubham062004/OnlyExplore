@@ -4,7 +4,7 @@ import { connectDB } from "@/lib/mongodb";
 import User from "@/models/User";
 import { logger } from "@/lib/logger";
 import { applyRateLimit } from "@/lib/rateLimit";
-import { verifyCaptcha } from "@/lib/captcha";
+import { registrationCaptcha, verifyCaptcha } from "@/lib/captcha";
 import { findEmailAccount, isDuplicateUserError, normalizeEmail } from "@/lib/userAccounts";
 import { newAccountPlan } from "@/lib/userPlans";
 import { isAdminEmail } from "@/lib/adminIdentity";
@@ -37,10 +37,14 @@ export async function POST(req: Request) {
       );
     }
 
-    if (captchaToken) {
-      const captchaValid = await verifyCaptcha(captchaToken);
-      if (!captchaValid) {
-        return NextResponse.json({ success: false, error: "Captcha verification failed" }, { status: 400 });
+    const challenge = registrationCaptcha();
+    if (challenge === "misconfigured") {
+      return NextResponse.json({ error: "Registration is temporarily unavailable." }, { status: 503 });
+    }
+    if (challenge === "enabled") {
+      const hostname = new URL(process.env.NEXTAUTH_URL || req.url).hostname;
+      if (!await verifyCaptcha(captchaToken, hostname)) {
+        return NextResponse.json({ error: "Complete the security check and try again." }, { status: 400 });
       }
     }
 

@@ -8,8 +8,6 @@ export function validateEnv() {
     "TWILIO_ACCOUNT_SID",
     "TWILIO_AUTH_TOKEN",
     "TWILIO_PHONE_NUMBER",
-    "TURNSTILE_SECRET_KEY",
-    "NEXT_PUBLIC_TURNSTILE_SITE_KEY",
   ];
 
   const missing = requiredVars.filter((varName) => !process.env[varName]);

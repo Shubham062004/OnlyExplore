@@ -1,28 +1,26 @@
-export async function verifyCaptcha(token: string): Promise<boolean> {
-  const secretKey = process.env.TURNSTILE_SECRET_KEY;
-  
-  if (!secretKey) {
-    console.warn("TURNSTILE_SECRET_KEY is not set. Skipping verification (dev mode fallback).");
-    return true;
-  }
+export type RegistrationCaptcha = "off" | "enabled" | "misconfigured";
 
-  if (!token) {
-    return false;
-  }
+export function registrationCaptcha(): RegistrationCaptcha {
+  const hasSecret = Boolean(process.env.TURNSTILE_SECRET_KEY?.trim());
+  const hasSite = Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim());
+  if (hasSecret !== hasSite) return "misconfigured";
+  return hasSecret ? "enabled" : "off";
+}
 
+export async function verifyCaptcha(token: unknown, hostname: string): Promise<boolean> {
+  const secret = process.env.TURNSTILE_SECRET_KEY?.trim();
+  if (!secret || typeof token !== "string" || !token || token.length > 2048) return false;
   try {
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+    const response = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: `secret=${secretKey}&response=${token}`,
+      body: new URLSearchParams({ secret, response: token }),
+      signal: AbortSignal.timeout(5000),
     });
-
-    const data = await res.json();
-    return data.success;
-  } catch (error) {
-    console.error("Turnstile verification failed:", error);
+    if (!response.ok) return false;
+    const data = await response.json();
+    return data.success === true && data.action === "register" && data.hostname === hostname;
+  } catch {
+    console.warn("Turnstile verification request failed");
     return false;
   }
 }

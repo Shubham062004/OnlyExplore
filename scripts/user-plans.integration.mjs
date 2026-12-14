@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,13 +34,40 @@ const adminPassword = randomBytes(24).toString("hex");
 const password = randomBytes(12).toString("hex");
 Object.assign(process.env, {
   MONGODB_URI: testDatabase, NEXTAUTH_URL: origin, NEXTAUTH_SECRET: randomBytes(32).toString("hex"),
-  ADMIN_EMAIL: adminEmail, ADMIN_PASSWORD: adminPassword, SKIP_ENV_VALIDATION: "true",
+  ADMIN_EMAIL: adminEmail, ADMIN_PASSWORD: adminPassword, SKIP_ENV_VALIDATION: "false",
+  TURNSTILE_SECRET_KEY: "", NEXT_PUBLIC_TURNSTILE_SITE_KEY: "",
+  OPENWEATHER_API_KEY: "fixture", MAPBOX_ACCESS_TOKEN: "fixture",
+  RESEND_API_KEY: "fixture", TWILIO_ACCOUNT_SID: "fixture",
+  TWILIO_AUTH_TOKEN: "fixture", TWILIO_PHONE_NUMBER: "+15005550006",
 });
 
 const { default: User } = await import("../src/models/User");
 const { authOptions } = await import("../src/lib/auth");
 const { resolveUserPlan } = await import("../src/lib/userPlans");
 const { connectDB } = await import("../src/lib/mongodb");
+const { registrationCaptcha, verifyCaptcha } = await import("../src/lib/captcha");
+assert.equal(registrationCaptcha(), "off");
+process.env.TURNSTILE_SECRET_KEY = "fixture-secret";
+assert.equal(registrationCaptcha(), "misconfigured");
+process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY = "fixture-site";
+assert.equal(registrationCaptcha(), "enabled");
+const originalFetch = globalThis.fetch;
+try {
+  let result = { success: true, action: "register", hostname: "onlyexplore.example" };
+  globalThis.fetch = async (_url, options) => {
+    assert.equal(options.body.get("response"), "fixture-token");
+    return Response.json(result);
+  };
+  assert.equal(await verifyCaptcha(undefined, "onlyexplore.example"), false);
+  assert.equal(await verifyCaptcha("fixture-token", "onlyexplore.example"), true);
+  assert.equal(await verifyCaptcha("fixture-token", "other.example"), false);
+  result = { ...result, action: "other" };
+  assert.equal(await verifyCaptcha("fixture-token", "onlyexplore.example"), false);
+} finally {
+  globalThis.fetch = originalFetch;
+  process.env.TURNSTILE_SECRET_KEY = "";
+  process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY = "";
+}
 let server;
 let mongo;
 let mongoPath;
@@ -110,6 +137,16 @@ try {
   const mongoStatus = await mongoose.connection.db.admin().serverStatus();
   assert.equal(mongoStatus.pid, mongo.pid, "Only run fixture writes against the MongoDB process started by this test");
   await User.init();
+
+  if (process.argv.includes("--build")) {
+    step = "isolated production build";
+    const build = spawn(process.execPath, ["node_modules/next/dist/bin/next", "build"], {
+      windowsHide: true, stdio: "inherit", env: process.env,
+    });
+    const [exitCode] = await once(build, "close");
+    assert.equal(exitCode, 0, "The isolated production build must succeed");
+  }
+
   step = "local production server startup";
   server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-p", String(webPort), "-H", "127.0.0.1"], {
     windowsHide: true, stdio: "ignore", env: process.env,
@@ -142,6 +179,21 @@ try {
   const firstSession = await login(normal, email.toUpperCase(), password, otp);
   assert.equal(firstSession.plan, "premium");
   assert.equal(firstSession.role, "user");
+
+  step = "profile contact verification rejects codes issued for another purpose";
+  await User.updateOne({ _id: userId }, { $set: { emailOtp: await bcrypt.hash(otp, 10), emailOtpExpires: new Date(Date.now() + 300000) } });
+  const mismatchedPurpose = await normal("/api/profile/verify", { method: "POST",
+    body: { type: "email", identifier: "unverified@example.test", action: "verify", otp } });
+  assert.equal(mismatchedPurpose.status, 400);
+  assert.equal((await User.findById(userId)).email, email);
+
+  const boundChallenge = createHash("sha256").update(JSON.stringify(["profile-contact", "email", email, otp])).digest("hex");
+  await User.updateOne({ _id: userId }, { $set: { emailOtp: await bcrypt.hash(boundChallenge, 10) } });
+  const verifyContact = identifier => normal("/api/profile/verify", { method: "POST",
+    body: { type: "email", identifier, action: "verify", otp } });
+  assert.equal((await verifyContact("unverified@example.test")).status, 400);
+  assert.equal((await verifyContact(email)).status, 200);
+  assert.equal((await verifyContact(email)).status, 400);
 
   step = "normal user permissions and privilege injection";
   assert.equal((await normal("/admin/users")).status, 307);
@@ -224,7 +276,20 @@ try {
   assert.equal(resolveUserPlan(await User.findById(userId)), "free");
   assert.equal((await google(email, "google-linked-fixture")).user.id, userId);
   assert.equal((await User.findById(userId)).plan, "free");
-  console.log("Passed isolated MongoDB, real NextAuth HTTP, admin authorization, concurrent Google provisioning, and legacy plan migration checks. Google profile callback used verified test fixtures.");
+
+  step = "single-use password reset and login";
+  const resetToken = randomBytes(32).toString("hex");
+  const resetPassword = randomBytes(12).toString("hex");
+  await User.updateOne({ _id: userId }, { $set: {
+    passwordResetToken: createHash("sha256").update(resetToken).digest("hex"),
+    passwordResetExpires: new Date(Date.now() + 300000),
+  } });
+  const reset = () => client()("/api/auth/reset-password", { method: "POST",
+    body: { token: resetToken, password: resetPassword } });
+  const resets = await Promise.all([reset(), reset()]);
+  assert.deepEqual(resets.map(response => response.status).sort(), [200, 400]);
+  assert.equal((await login(client(), email, resetPassword)).plan, "free");
+  console.log("Passed local sign-in, password reset, Turnstile checks, contact verification, admin authorization, concurrent Google provisioning using verified fixtures, and legacy plan migration.");
 } catch (error) {
   console.error("Plan integration failed during " + step + ".", error instanceof Error ? error.message : "Unknown error");
   process.exitCode = 1;

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, Mail, Phone, Lock, Eye, EyeOff, UserCircle, Hash } from "lucide-react";
+import { Captcha } from "@/components/Captcha";
 import { GoogleButton } from "./GoogleButton";
 
 interface SignupFormProps {
@@ -26,6 +27,9 @@ export function SignupForm({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [otp, setOtp] = useState("");
+  const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim();
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaAttempt, setCaptchaAttempt] = useState(0);
   const [otpSent, setOtpSent] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -88,13 +92,20 @@ export function SignupForm({
     }
 
     // Step 1: Register account
+    if (siteKey && !captchaToken) {
+      toast({ variant: "destructive", title: "Complete the security check" });
+      setIsLoading(false);
+      return;
+    }
     try {
       const res = await fetch("/api/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, emailOrPhone, password }),
+        body: JSON.stringify({ name, emailOrPhone, password, captchaToken }),
       });
 
+      setCaptchaToken("");
+      setCaptchaAttempt(attempt => attempt + 1);
       const data = await res.json();
 
       if (!res.ok) {
@@ -216,6 +227,8 @@ export function SignupForm({
         )}
 
         {/* Submit Button */}
+        {siteKey && !otpSent && <Captcha key={captchaAttempt} siteKey={siteKey} onVerify={setCaptchaToken} />}
+
         <Button
           type="submit"
           disabled={isLoading}

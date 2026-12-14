@@ -14,8 +14,7 @@ export async function sendEmail({ to, subject, html }: EmailPayload) {
   const RESEND_API_KEY = process.env.RESEND_API_KEY;
 
   if (!RESEND_API_KEY) {
-    logger.warn(`[Mock Email] To: ${to} | Subject: ${subject}`);
-    logger.warn(`[Mock Email Content]: ${html}`);
+    logger.warn("Mock email delivery");
     return { success: true, mocked: true };
   }
 

@@ -4,7 +4,12 @@ import { authOptions } from "@/lib/auth";
 import { connectDB } from "@/lib/mongodb";
 import User from "@/models/User";
 import bcrypt from "bcryptjs";
+import { createHash, randomInt } from "node:crypto";
 import { logger } from "@/lib/logger";
+
+function contactChallenge(type: string, identifier: string, otp: string) {
+  return createHash("sha256").update(JSON.stringify(["profile-contact", type, identifier, otp])).digest("hex");
+}
 
 export async function POST(req: Request) {
   try {
@@ -15,7 +20,7 @@ export async function POST(req: Request) {
 
     const { type, identifier, action, otp } = await req.json();
 
-    if (!identifier || (type !== "email" && type !== "phone")) {
+    if (typeof identifier !== "string" || !identifier || identifier.length > 254 || (type !== "email" && type !== "phone")) {
       return NextResponse.json({ error: "Valid type and identifier are required" }, { status: 400 });
     }
 
@@ -34,30 +39,29 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: `This ${type} is already registered by another verified user.` }, { status: 400 });
       }
 
-      const generatedOtp = Math.floor(100000 + Math.random() * 900000).toString();
-      const hashedOtp = await bcrypt.hash(generatedOtp, 10);
+      const generatedOtp = randomInt(100000, 1000000).toString();
+      const hashedOtp = await bcrypt.hash(contactChallenge(type, identifier, generatedOtp), 10);
       const expires = new Date(Date.now() + 5 * 60 * 1000);
 
       if (type === "email") {
         user.emailOtp = hashedOtp;
         user.emailOtpExpires = expires;
-        logger.info(`Sending Email OTP code ${generatedOtp} to ${identifier}`);
       } else {
         user.phoneOtp = hashedOtp;
         user.phoneOtpExpires = expires;
-        logger.info(`Sending Phone OTP code ${generatedOtp} to ${identifier}`);
       }
       
       await user.save();
       return NextResponse.json({ message: "OTP sent successfully" }, { status: 200 });
 
     } else if (action === "verify") {
-      if (!otp) {
+      if (typeof otp !== "string" || !/^\d{6}$/.test(otp)) {
         return NextResponse.json({ error: "OTP is required" }, { status: 400 });
       }
 
+      const challenge = contactChallenge(type, identifier, otp);
       if (type === "email") {
-        if (!user.emailOtp || !user.emailOtpExpires || user.emailOtpExpires < new Date() || !(await bcrypt.compare(otp, user.emailOtp))) {
+        if (!user.emailOtp || !user.emailOtpExpires || user.emailOtpExpires < new Date() || !(await bcrypt.compare(challenge, user.emailOtp))) {
           return NextResponse.json({ error: "Invalid or expired OTP" }, { status: 400 });
         }
         user.email = identifier;
@@ -65,7 +69,7 @@ export async function POST(req: Request) {
         user.emailOtp = undefined;
         user.emailOtpExpires = undefined;
       } else {
-        if (!user.phoneOtp || !user.phoneOtpExpires || user.phoneOtpExpires < new Date() || !(await bcrypt.compare(otp, user.phoneOtp))) {
+        if (!user.phoneOtp || !user.phoneOtpExpires || user.phoneOtpExpires < new Date() || !(await bcrypt.compare(challenge, user.phoneOtp))) {
           return NextResponse.json({ error: "Invalid or expired OTP" }, { status: 400 });
         }
         user.phone = identifier;

@@ -9,7 +9,7 @@ export async function POST(req: Request) {
   try {
     const { token, password } = await req.json();
 
-    if (!token || !password || password.length < 6) {
+    if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token) || typeof password !== "string" || password.length < 6) {
       return NextResponse.json({ success: false, error: "Invalid token or password too short" }, { status: 400 });
     }
 
@@ -17,7 +17,7 @@ export async function POST(req: Request) {
 
     const hashedToken = crypto.createHash("sha256").update(token).digest("hex");
 
-    const user = await User.findOne({
+    const user = await User.exists({
       passwordResetToken: hashedToken,
       passwordResetExpires: { $gt: Date.now() },
     });
@@ -26,12 +26,19 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: "Token is invalid or has expired" }, { status: 400 });
     }
 
-    user.password = await bcrypt.hash(password, 10);
-    user.passwordResetToken = undefined;
-    user.passwordResetExpires = undefined;
-    await user.save();
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const result = await User.updateOne(
+      { _id: user._id, passwordResetToken: hashedToken, passwordResetExpires: { $gt: new Date() } },
+      {
+        $set: { password: hashedPassword },
+        $unset: { passwordResetToken: "", passwordResetExpires: "" },
+      },
+    );
+    if (!result.modifiedCount) {
+      return NextResponse.json({ success: false, error: "Token is invalid or has expired" }, { status: 400 });
+    }
 
-    logger.info(`Password successfully reset for ${user.email}`);
+    logger.info("Password reset completed", { userId: String(user._id) });
 
     return NextResponse.json({ message: "Password reset successful" }, { status: 200 });
   } catch (error: any) {
