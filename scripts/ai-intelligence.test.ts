@@ -76,7 +76,7 @@ test("real memory cache coalesces concurrent calls when Redis is disabled", asyn
 
 test("router uses registered capability classes and falls back on provider error", async () => {
   const [, , { routeModel, chooseRoute }, { liveTimestamps }] = await dependencies;
-  assert.equal(chooseRoute("comparison", true, { AI_GEMINI_COMPLEX_MODEL: "googleai/fixture-complex" }).geminiModel, "googleai/fixture-complex");
+  assert.equal(chooseRoute("comparison", true, { AI_GEMINI_COMPLEX_MODEL: "googleai/fixture-complex" }).geminiModel, "fixture-complex");
   assert.equal(chooseRoute("text", true, { GOOGLE_API_KEY: "fixture" }).bluesFirst, false);
   assert.equal(chooseRoute("general", true, { AI_PROVIDER_FALLBACK: "off" }).useBlues, false);
   const result = await routeModel({

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import type { CacheStatus } from "@/lib/aiTelemetry";
 import { generateGemini } from "@/lib/geminiApi";
 import { classifyTravelRequest } from "@/lib/travelRequest";
 import { findCanonicalDestination, haversineDistanceKm } from "@/lib/destinationRegistry";
@@ -43,6 +45,11 @@ async function fetchVerifiedChatImage(query: string): Promise<string> {
 }
 
 async function deterministicLookup(message: string, intent: string) {
+  const division = message.trim().match(/^(?:how much is )?(-?\d{1,12}(?:\.\d{1,8})?) (?:divided by|\/) (-?\d{1,12}(?:\.\d{1,8})?)[?.!]*$/i);
+  if (division) {
+    const divisor = Number(division[2]);
+    return { text: divisor === 0 ? "Division by zero is undefined." : String(Number(division[1]) / divisor), provider: "calculator", freshness: "static" };
+  }
   if (intent === "distance") {
     const match = message.match(/^how far is (.+?) from (.+?)[?.!]*$/i);
     const from = match && findCanonicalDestination(match[1]);
@@ -84,6 +91,7 @@ function weatherFreshness(weather: NonNullable<Awaited<ReturnType<typeof Weather
 export async function POST(req: NextRequest) {
   try {
     const started = Date.now();
+    const requestId = randomUUID();
     const { message, chatId } = await req.json();
 
     if (typeof message !== "string" || !message.trim() || message.length > 10000) {
@@ -93,7 +101,7 @@ export async function POST(req: NextRequest) {
     const request = classifyTravelRequest(message);
     const deterministic = await deterministicLookup(message, request.intent);
     if (deterministic) {
-      trackChatCache("BYPASS", started);
+      trackChatCache("BYPASS", started, undefined, requestId);
       return NextResponse.json(deterministic);
     }
     const standalone = request.intent === "attractions" && !chatId;
@@ -127,9 +135,10 @@ export async function POST(req: NextRequest) {
       For "imageQuery", provide specific landmarks/city keywords.
     `;
 
-    const generate = async () => {
+    const generate = async (cache: CacheStatus = "BYPASS") => {
       const result = await generateWithAiFallback({
       flowName: "chat",
+      requestId, cache,
       intent: request.intent,
       bluesmindsCall: () =>
         callBluesMindsJson<z.infer<typeof ChatResponseSchema>>({
@@ -154,7 +163,7 @@ export async function POST(req: NextRequest) {
     };
     const result = standalone && request.intent === "attractions"
       ? await getAttractions({
-          destination: request.place.slug, normalizedQuery: request.normalized, generate,
+          destination: request.place.slug, normalizedQuery: request.normalized, generate, requestId,
           validate: value => {
             const parsed = ChatResponseSchema.safeParse(value);
             return parsed.success && Boolean(parsed.data.text?.trim() && parsed.data.places?.length) &&
@@ -162,7 +171,7 @@ export async function POST(req: NextRequest) {
           },
         })
       : await generate();
-    if (!standalone) trackChatCache("BYPASS", started);
+    if (!standalone) trackChatCache("BYPASS", started, undefined, requestId);
     const { response: output, provider, model } = result;
     const cacheStatus = "status" in result ? result.status : "BYPASS";
 

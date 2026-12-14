@@ -55,8 +55,10 @@ export async function POST(req: NextRequest) {
     const dayRefs = [...normalized.matchAll(/\bday (\d+)\b/g)];
     const target = dayRefs.length === 1 ? Number(dayRefs[0][1]) : undefined;
     const scoped = original && target && original.days[target - 1] &&
-      /^(?:add|include|remove|replace|change|update)\b/.test(normalized) &&
-      /\b(?:on|for|from|to|in) day \d+\b/.test(normalized) &&
+      (/^make day \d+\b/.test(normalized) || (
+        /^(?:add|include|remove|replace|change|update)\b/.test(normalized) &&
+        /\b(?:on|for|from|to|in) day \d+\b/.test(normalized)
+      )) &&
       !/\b(?:budget|cost|price|days|except|other|every|all|destination|accommodation|hotel|overnight|entire|move|swap|transfer|also|then|and)\b/.test(normalized);
     const scope = scoped && original && target ? { original, target, day: original.days[target - 1] } : null;
     const draft = scope ? {

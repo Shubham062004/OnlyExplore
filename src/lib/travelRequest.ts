@@ -22,6 +22,7 @@ export function classifyTravelRequest(message: string) {
   if (/\b(?:change|remove|modify|update|add)\b.*\b(?:itinerary|day|trip)\b/i.test(message)) return { intent: "itineraryEdit" as const, normalized };
   if (/\b(?:itinerary|days?|plan a trip)\b/i.test(message)) return { intent: "itinerary" as const, normalized };
   if (/\b(?:hotels?|restaurants?|cafes?)\b/i.test(message)) return { intent: "listings" as const, normalized };
+  if (/\bdivided by\b|\d\s+\/\s+\d/i.test(message)) return { intent: "calculation" as const, normalized };
   if (/\b(?:distance|how far)\b/i.test(message)) return { intent: "distance" as const, normalized };
   if (/\b(?:budget|calculate)\b/i.test(message)) return { intent: "budget" as const, normalized };
   if (/\b(?:tell me about|overview|what is .* known for)\b/i.test(message)) return { intent: "destination" as const, normalized };

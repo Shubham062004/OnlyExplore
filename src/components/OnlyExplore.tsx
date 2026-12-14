@@ -282,7 +282,7 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
 
     const request = classifyTravelRequest(query);
     const isActiveEdit = currentItinerary && /^(?:please )?(?:change|update|edit|remove|replace|add|include|swap|move|reduce|increase|reorder)\b/i.test(query);
-    if (!isExplicitNewTrip && !isActiveEdit && ["attractions", "live", "comparison", "text", "distance", "destination", "listings", "budget"].includes(request.intent)) {
+    if (!isExplicitNewTrip && !isActiveEdit && ["attractions", "live", "comparison", "text", "distance", "destination", "listings", "budget", "calculation"].includes(request.intent)) {
       await answerTravelQuestion(query, request.intent !== "attractions");
     } else if (!currentItinerary || isExplicitNewTrip) {
       await generateNewItinerary(query);

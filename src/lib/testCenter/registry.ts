@@ -20,7 +20,7 @@ export const INTEGRATION_SERVICES: ServiceDefinition[] = [
     description: 'Generates intelligent itineraries, destination guides, and AI travel chats.',
     testEndpoint: '/api/test/gemini',
     detailRoute: '/test/gemini',
-    envVars: ['GOOGLE_API_KEY', 'GEMINI_API_KEY'],
+    envVars: ['NEW_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AI_GEMINI_LIGHT_MODEL', 'AI_GEMINI_COMPLEX_MODEL'],
     isSafeForBatch: true,
   },
   {
@@ -28,10 +28,10 @@ export const INTEGRATION_SERVICES: ServiceDefinition[] = [
     name: 'BluesMinds AI',
     slug: 'bluesminds',
     category: 'AI & Intelligence',
-    description: 'Trial OpenAI-compatible AI provider powered by NEW_API_KEY with automatic Gemini fallback.',
+    description: 'Trial OpenAI-compatible AI provider powered by BLUESMINDS_API_KEY with automatic Gemini fallback.',
     testEndpoint: '/api/test/bluesminds',
     detailRoute: '/test/bluesminds',
-    envVars: ['NEW_API_KEY', 'BLUESMINDS_MODEL'],
+    envVars: ['BLUESMINDS_API_KEY', 'BLUESMINDS_MODEL'],
     isSafeForBatch: true,
   },
   {

@@ -26,8 +26,8 @@ const inFlight = new Map<string, Promise<Generated<unknown>>>();
 const fingerprintFor = (destination: string) => createHash("sha256").update(JSON.stringify([destination, metadata])).digest("hex");
 const keyFor = (destination: string) => `oe:ai:${cacheVersion}:attractions:${fingerprintFor(destination)}`;
 
-export function trackChatCache(cache: CacheStatus, start: number, estimatedTokensSaved?: number) {
-  recordTelemetry({ kind: "cache", feature: "chat", cache, durationMs: Date.now() - start, estimatedTokensSaved });
+export function trackChatCache(cache: CacheStatus, start: number, estimatedTokensSaved?: number, requestId?: string) {
+  recordTelemetry({ kind: "cache", feature: "chat", requestId, cache, durationMs: Date.now() - start, estimatedTokensSaved });
 }
 
 export async function invalidateAttractions(destination: string, store: Store = cacheService) {
@@ -41,7 +41,8 @@ export async function invalidateAttractions(destination: string, store: Store = 
 export async function getAttractions<T>(options: {
   destination: string;
   normalizedQuery: string;
-  generate: () => Promise<Generated<T>>;
+  requestId?: string;
+  generate: (status: CacheStatus) => Promise<Generated<T>>;
   validate: (response: unknown) => boolean;
   store?: Store;
   track?: typeof trackChatCache;
@@ -67,19 +68,19 @@ export async function getAttractions<T>(options: {
       status = entry.normalizedQuery === normalizedQuery ? "HIT" : "SEMANTIC_HIT";
       const saved = entry.inputTokens === undefined && entry.outputTokens === undefined
         ? undefined : (entry.inputTokens ?? 0) + (entry.outputTokens ?? 0);
-      track(status, start, saved);
+      track(status, start, saved, options.requestId);
       await store.touch(key, entry.expiresAt);
       return { ...entry, status };
     }
   }
   const pending = inFlight.get(key);
   if (pending) {
-    track("COALESCED", start);
+    track("COALESCED", start, undefined, options.requestId);
     return { ...(await pending as Generated<T>), status: "COALESCED" as const };
   }
-  track(status, start);
+  track(status, start, undefined, options.requestId);
   const load = async () => {
-    const result = await generate();
+    const result = await generate(status);
     if (validate(result.response)) {
       const createdAt = now();
       await store.set(key, {

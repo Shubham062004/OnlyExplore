@@ -1,3 +1,4 @@
+import { cacheService } from "@/services/cache.service";
 import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
@@ -22,22 +23,27 @@ async function handleGET(_req: NextRequest) {
     const internalInr = convertUSDToINR(testUsd);
     const formattedInr = formatCurrency(internalInr);
 
-    // 2. Query public exchange rates endpoint (Frankfurter Open Rates)
-    let liveRate: number | null = null;
-    let liveDate: string | null = null;
-
-    try {
-      const openRes = await fetch('https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR', {
-        signal: AbortSignal.timeout(6000),
-      });
-      if (openRes.ok) {
-        const liveData = await openRes.json();
-        liveRate = liveData?.rates?.INR || null;
-        liveDate = liveData?.date || null;
-      }
-    } catch {
-      // Fallback if public free rate API is offline
-    }
+    type Rate = { value: number; date: string };
+    const valid = (rate: unknown): rate is Rate => {
+      if (!rate || typeof rate !== "object" || !("value" in rate) || !("date" in rate) ||
+          typeof rate.value !== "number" || !Number.isFinite(rate.value) || rate.value <= 0 ||
+          typeof rate.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(rate.date)) return false;
+      const age = Date.now() - Date.parse(rate.date);
+      return age >= -86400000 && age <= 7 * 86400000;
+    };
+    const market = await cacheService.getOrSet("v1:currency:frankfurter:USD:INR", async () => {
+      try {
+        const response = await fetch("https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR", {
+          signal: AbortSignal.timeout(6000), cache: "no-store",
+        });
+        if (!response.ok) return null;
+        const data = await response.json();
+        const rate = { value: data?.rates?.INR, date: data?.date };
+        return valid(rate) ? rate : null;
+      } catch { return null; }
+    }, 3600, { validate: valid });
+    const liveRate = market?.value ?? null;
+    const liveDate = market?.date ?? null;
 
     const duration = Math.round(performance.now() - start);
 
@@ -51,7 +57,7 @@ async function handleGET(_req: NextRequest) {
       httpStatus: 200,
       responseTimeMs: duration,
       testedAt: new Date().toISOString(),
-      resultSummary: `Currency engine operational. $${testUsd} USD = ${formattedInr} (Live Rate: ${liveRate ? `₹${liveRate}` : '₹88.7 static'}).`,
+      resultSummary: `Currency engine operational. $${testUsd} USD = ${formattedInr} (Published rate: ${liveRate ? `₹${liveRate}` : 'unavailable'}).`,
       envStatus,
       data: {
         sampleConversion: {
@@ -61,7 +67,7 @@ async function handleGET(_req: NextRequest) {
         },
         staticConfiguredRate: 88.7,
         liveMarketRate: liveRate,
-        rateDate: liveDate || new Date().toISOString().split('T')[0],
+        rateDate: liveDate,
         supportedFormats: ['₹ (INR)', '$ (USD)', '€ (EUR)', '£ (GBP)'],
       },
       capabilities: {

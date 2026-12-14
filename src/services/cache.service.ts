@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Redis } from '@upstash/redis';
 
 /**
@@ -15,13 +16,14 @@ class MemoryCache {
     this.maxEntries = maxEntries;
   }
 
-  async get<T>(key: string): Promise<T | null> {
+  async get<T>(key: string, onExpire?: () => void): Promise<T | null> {
     const item = this.cache.get(key);
     if (!item) {
       this.stats.misses++;
       return null;
     }
-    if (Date.now() > item.expiresAt) {
+    if (Date.now() >= item.expiresAt) {
+      onExpire?.();
       this.cache.delete(key);
       this.stats.misses++;
       return null;
@@ -35,7 +37,7 @@ class MemoryCache {
     return item.value as T;
   }
 
-  async set(key: string, value: any, options?: { ex?: number }): Promise<void> {
+  async set(key: string, value: unknown, options?: { ex?: number }): Promise<void> {
     const ttlSeconds = options?.ex ?? 3600;
 
     // LRU eviction: remove oldest entry if at capacity
@@ -67,129 +69,139 @@ class MemoryCache {
   }
 }
 
-class CacheService {
+type LookupOptions = { shared?: boolean; validate?: (value: unknown) => boolean };
+type Source = "redis" | "memory" | "loader";
+
+export class CacheService {
   private redis: Redis | null = null;
-  private memoryCache: MemoryCache;
+  private memoryCache = new MemoryCache(500);
+  private pending = new Map<string, Promise<unknown>>();
+  private connection: "unchecked" | "online" | "unavailable" = "unchecked";
 
-  constructor() {
-    this.memoryCache = new MemoryCache(500);
-    const url = process.env.UPSTASH_REDIS_REST_URL;
-    const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  constructor(url = process.env.UPSTASH_REDIS_REST_URL, token = process.env.UPSTASH_REDIS_REST_TOKEN) {
+    if (!url && !token) return;
+    try {
+      const endpoint = new URL(url ?? "");
+      if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+          endpoint.pathname !== "/" || !token?.trim()) throw new Error("Invalid Upstash configuration");
+      this.redis = new Redis({ url: endpoint.origin, token: token.trim(), retry: { retries: 0 } });
+    } catch {
+      console.warn("[CACHE ERROR]", JSON.stringify({ source: "redis", status: "invalid-configuration" }));
+    }
+  }
 
-    if (url && token) {
+  private log(event: string, key: string, started: number, source: Source, ttlSeconds?: number) {
+    if (process.env.CACHE_LOG_LEVEL === "errors" && event !== "ERROR") return;
+    const feature = key.match(/^(?:v\d+:)?(destination|guide|itinerary|images?|imagegallery|places?|hotels|experiences|map|weather|currency|social|oe):/i)?.[1] ?? "cache";
+    const details = { feature, keyId: createHash("sha256").update(key).digest("hex").slice(0, 12), source, ttlSeconds, status: event.toLowerCase(), durationMs: Date.now() - started };
+    (event === "ERROR" ? console.warn : console.info)("[CACHE " + event + "]", JSON.stringify(details));
+  }
+
+  private setConnection(state: "online" | "unavailable") {
+    if (this.connection !== state) {
+      const label = state === "online" ? "[REDIS CONNECTED]" : "[REDIS DISCONNECTED]";
+      (state === "online" ? console.info : console.warn)(label, JSON.stringify({ source: "upstash", status: state }));
+      this.connection = state;
+    }
+  }
+
+  async get<T>(key: string, options?: LookupOptions): Promise<T | null> {
+    const start = Date.now();
+    const memory = await this.memoryCache.get<T>(key, () => this.log("EXPIRED", key, start, "memory"));
+    if (memory !== null && (!options?.shared || !this.redis)) {
+      if (!options?.validate || options.validate(memory)) {
+        this.log("HIT", key, start, "memory");
+        return memory;
+      }
+      await this.memoryCache.del(key);
+      this.log("INVALIDATED", key, start, "memory");
+    }
+    if (!this.redis) {
+      this.log("MISS", key, start, "memory");
+      return null;
+    }
+    try {
+      const [value, ttl] = await this.redis.pipeline().get(key).ttl(key).exec<[T | null, number]>();
+      this.setConnection("online");
+      if (value === null || ttl <= 0) {
+        this.log(value !== null && ttl === 0 ? "EXPIRED" : "MISS", key, start, "redis");
+        return null;
+      }
+      if (options?.validate && !options.validate(value)) {
+        this.log("INVALIDATED", key, start, "redis");
+        return null;
+      }
+      if (!options?.shared) await this.memoryCache.set(key, value, { ex: Math.min(ttl, 300) });
+      this.log("HIT", key, start, "redis", ttl);
+      return value;
+    } catch {
+      this.setConnection("unavailable");
+      this.log("ERROR", key, start, "redis");
+      return null;
+    }
+  }
+
+  async set(key: string, value: unknown, ttlSeconds: number, options?: { shared?: boolean; strict?: boolean }): Promise<void> {
+    if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0 || value == null) return;
+    const start = Date.now();
+    const memTtl = options?.shared ? ttlSeconds : Math.min(ttlSeconds, 600);
+    if (this.redis) {
       try {
-        this.redis = new Redis({ url, token });
-        console.log('✅ CacheService initialized with Upstash Redis.');
-      } catch (err) {
-        console.warn('⚠️ Failed to initialize Upstash Redis. Falling back to in-memory cache.', err);
-      }
-    } else {
-      console.log('ℹ️ Upstash Redis env vars missing. Using in-memory cache.');
-    }
-  }
-
-  /**
-   * Get a value from cache. Checks in-memory first (L0), then Redis (L1).
-   */
-  async get<T>(key: string, options?: { shared?: boolean }): Promise<T | null> {
-    // L0: Check in-memory first (fastest)
-    const memResult = await this.memoryCache.get<T>(key);
-    if (memResult !== null && (!options?.shared || !this.redis)) return memResult;
-
-    // L1: Check Redis
-    try {
-      if (this.redis) {
-        const [val, remaining] = await this.redis.pipeline().get(key).ttl(key).exec<[T | null, number]>();
-        if (val === null || remaining === 0 || remaining === -2) return null;
-
-        let parsed: T;
-        if (typeof val === 'string') {
-          try {
-            parsed = JSON.parse(val) as T;
-          } catch {
-            parsed = val as T;
-          }
-        } else {
-          parsed = val;
-        }
-
-        // Promote to L0 cache with shorter TTL (5 minutes)
-        if (!options?.shared) await this.memoryCache.set(key, parsed, { ex: remaining > 0 ? Math.min(remaining, 300) : 300 });
-        return parsed;
-      }
-    } catch {
-      console.warn("[CacheService] Redis get failed");
-    }
-
-    return null;
-  }
-
-  /**
-   * Set a value in both in-memory (L0) and Redis (L1) caches.
-   */
-  async set(key: string, value: any, ttlSeconds: number, options?: { shared?: boolean; strict?: boolean }): Promise<void> {
-    // Always write to in-memory cache (shorter TTL)
-    const memTtl = options?.shared ? ttlSeconds : Math.min(ttlSeconds, 600); // Max 10 min in memory
-    await this.memoryCache.set(key, value, { ex: memTtl });
-
-    // Write to Redis if available
-    try {
-      if (this.redis) {
-        const valToSet = typeof value === 'object' ? JSON.stringify(value) : value;
-        await this.redis.set(key, valToSet, { ex: ttlSeconds });
+        await this.redis.set(key, value, { ex: ttlSeconds });
+        this.setConnection("online");
+        if (!options?.shared) await this.memoryCache.set(key, value, { ex: memTtl });
+        this.log("SET", key, start, "redis", ttlSeconds);
         return;
+      } catch {
+        this.setConnection("unavailable");
+        this.log("ERROR", key, start, "redis");
+        if (options?.strict) throw new Error("Redis write unavailable");
       }
-    } catch {
-      if (options?.strict) throw new Error("Redis write unavailable");
-      console.warn("[CacheService] Redis set failed");
+    }
+    if (!options?.shared || !this.redis) {
+      await this.memoryCache.set(key, value, { ex: memTtl });
+      this.log("SET", key, start, "memory", memTtl);
     }
   }
 
-  /**
-   * Delete from both caches.
-   */
   async del(key: string, options?: { shared?: boolean }): Promise<void> {
+    const start = Date.now();
+    this.pending.delete(key);
     await this.memoryCache.del(key);
     if (options?.shared) await this.memoryCache.del(key + ":access");
+    if (!this.redis) {
+      this.log("INVALIDATED", key, start, "memory");
+      return;
+    }
     try {
-      if (this.redis) {
-        await this.redis.del(key, ...(options?.shared ? [key + ":access"] : []));
-        return;
-      }
+      await this.redis.del(key, ...(options?.shared ? [key + ":access"] : []));
+      this.setConnection("online");
+      this.log("INVALIDATED", key, start, "redis");
     } catch {
+      this.setConnection("unavailable");
+      this.log("ERROR", key, start, "redis");
       if (options?.shared) throw new Error("Redis invalidation unavailable");
-      console.warn("[CacheService] Redis delete failed");
     }
   }
 
-  /**
-   * Get-or-set convenience method. Eliminates cache-check boilerplate.
-   * If the key exists in cache, returns it. Otherwise, calls fetcher(),
-   * stores the result, and returns it.
-   */
-  async getOrSet<T>(
-    key: string,
-    fetcher: () => Promise<T>,
-    ttlSeconds: number
-  ): Promise<T> {
-    const cached = await this.get<T>(key);
-    if (cached !== null) {
-      return cached;
-    }
-
-    const result = await fetcher();
-
-    // Don't cache null/undefined results
-    if (result !== null && result !== undefined) {
-      await this.set(key, result, ttlSeconds);
-    }
-
-    return result;
+  async getOrSet<T>(key: string, fetcher: () => Promise<T>, ttlSeconds: number, options?: LookupOptions): Promise<T> {
+    const cached = await this.get<T>(key, options);
+    if (cached !== null) return cached;
+    const existing = this.pending.get(key);
+    if (existing) return existing as Promise<T>;
+    const start = Date.now();
+    const pending = Promise.resolve().then(fetcher).then(async value => {
+      if (this.pending.get(key) === pending && value != null && (!options?.validate || options.validate(value))) {
+        await this.set(key, value, ttlSeconds, options);
+      }
+      return value;
+    });
+    this.pending.set(key, pending);
+    this.log("MISS", key, start, "loader");
+    try { return await pending; }
+    finally { if (this.pending.get(key) === pending) this.pending.delete(key); }
   }
 
-  /**
-   * Returns cache statistics for monitoring.
-   */
   async touch(key: string, expiresAt: number) {
     const accessKey = key + ":access";
     const lastAccessedAt = Date.now();
@@ -199,7 +211,8 @@ class CacheService {
         await this.redis.multi().hincrby(accessKey, "hitCount", 1).hset(accessKey, { lastAccessedAt }).expire(accessKey, ttl).exec();
         return;
       } catch {
-        console.warn("[CacheService] Redis access accounting failed");
+        this.setConnection("unavailable");
+        this.log("ERROR", key, lastAccessedAt, "redis");
       }
     }
     const prior = await this.memoryCache.get<{ hitCount: number }>(accessKey);
@@ -208,15 +221,15 @@ class CacheService {
 
   async getConnectionStatus() {
     if (!this.redis) return "memory-only";
-    try { return await this.redis.ping() === "PONG" ? "online" : "unavailable"; }
-    catch { return "unavailable"; }
+    try {
+      const online = await this.redis.ping() === "PONG";
+      this.setConnection(online ? "online" : "unavailable");
+    } catch { this.setConnection("unavailable"); }
+    return this.connection === "online" ? "online" : "unavailable";
   }
 
   getStats() {
-    return {
-      memory: this.memoryCache.getStats(),
-      redisConnected: this.redis !== null,
-    };
+    return { memory: this.memoryCache.getStats(), redisConnected: this.connection === "online" };
   }
 }
 

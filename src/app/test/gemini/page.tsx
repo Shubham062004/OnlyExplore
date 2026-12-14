@@ -1,39 +1,52 @@
-'use client';
+"use client";
 
-import React from 'react';
-import { TestDetailPage } from '@/components/testCenter/TestDetailPage';
+import { useState } from "react";
+import type { NormalizedTestResult } from "@/lib/testCenter/types";
 
-export default function GeminiTestPage() {
-  return (
-    <TestDetailPage
-      title="Google Gemini AI"
-      category="AI & Intelligence"
-      description="Powers intelligent AI travel planning, Genkit flow execution, and itinerary generation using gemini-2.5-flash."
-      apiEndpoint="/api/test/gemini"
-      requiredEnvVars={[
-        {
-          name: 'GOOGLE_API_KEY',
-          description: 'Primary Google AI Studio / Cloud API key used by Genkit.',
-          serverOnly: true,
-        },
-        {
-          name: 'GEMINI_API_KEY',
-          description: 'Alternative Gemini API key alias.',
-          serverOnly: true,
-        },
-      ]}
-      howItWorks="Orchestrates structured destination guides, day-by-day customized travel itineraries, interactive chat assistance, and dynamic travel suggestions across OnlyExplore."
-      fixGuide={{
-        portalName: 'Google AI Studio',
-        portalUrl: 'https://aistudio.google.com/app/apikey',
-        steps: [
-          'Visit Google AI Studio and sign in with your Google account.',
-          'Click "Create API key" in a new or existing Google Cloud project.',
-          'Copy the generated key.',
-          'Add GOOGLE_API_KEY=your_key in .env.',
-          'Restart your Next.js development server.',
-        ],
-      }}
-    />
-  );
+type Data = {
+  credentialSource?: string;
+  configuredModels: { tier: string; id: string; availability: string; freeTier: string; tasks: string[] }[];
+  available: { id: string; supportsGenerateContent: boolean; outputTokenLimit?: number }[];
+  results: { id: string; tier: string; success: boolean; status: number; durationMs: number;
+    usage?: { inputTokens?: number; outputTokens?: number }; error?: { message: string; retryAfterMs?: number } }[];
+};
+const actions = [["list", "List available models"], ["light", "Test light model"], ["complex", "Test complex model"], ["all", "Test both models"]] as const;
+
+export default function GeminiDiagnostics() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<NormalizedTestResult<Data>>();
+  const [error, setError] = useState("");
+  async function run(mode: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/test/gemini?mode=" + mode, { cache: "no-store" });
+      if (!response.ok) throw new Error("Diagnostics request failed with HTTP " + response.status);
+      setResult(await response.json());
+    } catch (error) { setError(error instanceof Error ? error.message : "Diagnostics request failed."); }
+    finally { setBusy(false); }
+  }
+  const data = result?.data;
+  return <main className="mx-auto max-w-5xl space-y-6 px-5 py-10 text-slate-900">
+    <h1 className="text-3xl font-semibold">Gemini model diagnostics</h1>
+    <div className="flex flex-wrap gap-2">{actions.map(([mode, label]) =>
+      <button key={mode} type="button" disabled={busy} onClick={() => run(mode)} className="rounded-lg bg-violet-700 px-4 py-2 text-sm text-white disabled:opacity-50">{label}</button>
+    )}</div>
+    <p role="status">{busy ? "Running diagnostics…" : error || result?.resultSummary}</p>
+    {data && <>
+      <p className="text-sm">API key configuration · {data.credentialSource || "Missing"}</p>
+      <ul className="space-y-2">{data.configuredModels.map(model => <li className="rounded-lg border border-violet-100 p-3" key={model.tier}>
+        <span className="font-semibold capitalize">{model.tier}</span> · {model.id} · {model.availability} · free tier {model.freeTier}
+      </li>)}</ul>
+      {data.results.map(model => <div className="rounded-lg border border-violet-100 p-3" key={model.tier}>
+        <p className="font-semibold">{model.id} · {model.success ? "Passed" : "Failed"} · HTTP {model.status || "unavailable"} · {model.durationMs} ms</p>
+        <p className="text-sm">Input tokens {model.usage?.inputTokens ?? "unavailable"} · Output tokens {model.usage?.outputTokens ?? "unavailable"}</p>
+        {model.error && <p className="text-sm text-red-700">{model.error.message}{model.error.retryAfterMs !== undefined && ` · Retry after ${Math.ceil(model.error.retryAfterMs / 1000)} seconds`}</p>}
+      </div>)}
+      <details className="rounded-lg border border-violet-100 p-3">
+        <summary>Account model list ({data.available.length})</summary>
+        <ul className="mt-2 space-y-1 text-sm">{data.available.map(model => <li key={model.id}>{model.id} · {model.supportsGenerateContent ? "supports generateContent" : "other capabilities"}{model.outputTokenLimit ? ` · ${model.outputTokenLimit} output tokens` : ""}</li>)}</ul>
+      </details>
+    </>}
+  </main>;
 }

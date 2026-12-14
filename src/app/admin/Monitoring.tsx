@@ -24,11 +24,11 @@ export function Availability({ unavailable, truncated }: { unavailable: boolean;
 }
 
 export function LogTable({ events }: { events: TelemetryEvent[] }) {
-  return <Table headers={["Time (UTC)", "Request ID", "Feature", "Provider / model", "Latency", "Tokens in / out", "Cache", "Route", "Status", "Error"]}
+  return <Table headers={["Time (UTC)", "Request ID", "Feature", "Provider / model", "Latency", "Tokens in / out", "Cache", "Route", "Retry", "Fallback", "Status", "Error"]}
     rows={events.map(event => [
       event.at.toISOString(), event.requestId ?? event.id, event.feature,
       [event.provider, event.model].filter(Boolean).join(" / ") || null, `${event.durationMs} ms`,
       event.inputTokens === undefined && event.outputTokens === undefined ? null : `${event.inputTokens ?? "—"} / ${event.outputTokens ?? "—"}`,
-      event.cache, event.routing, event.status, event.errorCode,
+      event.cache, event.routing, event.retryCount, event.fallback === undefined ? null : event.fallback ? "Yes" : "No", event.status, event.errorCode,
     ])} />;
 }

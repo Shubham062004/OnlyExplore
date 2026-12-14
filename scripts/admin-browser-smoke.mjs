@@ -142,6 +142,9 @@ try {
     assert.equal(signin.role, "user");
     assert.equal(await status("/api/admin/report"), 403);
     assert.equal(await status("/api/test/redis"), 403);
+    for (const route of ["/", "/destination/manali", "/chat", "/trips", "/profile"]) {
+      assert.equal(await status(route), 200, route + " should remain available to the signed-in account");
+    }
     await navigate("/test");
     assert.ok(await retry(() => evaluate('location.pathname === "/"')));
     await navigate("/");

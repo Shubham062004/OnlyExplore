@@ -17,7 +17,7 @@ async function runBluesMindsProbe(prompt: string, requestedModel?: string) {
 
   const envStatus = [
     {
-      name: 'NEW_API_KEY',
+      name: 'BLUESMINDS_API_KEY',
       configured: Boolean(apiKey),
       maskedValue: maskSecret(apiKey),
       required: true,
@@ -43,16 +43,16 @@ async function runBluesMindsProbe(prompt: string, requestedModel?: string) {
       httpStatus: 400,
       responseTimeMs: Math.round(performance.now() - start),
       testedAt: new Date().toISOString(),
-      resultSummary: 'NEW_API_KEY is not configured in environment.',
+      resultSummary: 'BLUESMINDS_API_KEY is not configured in environment.',
       envStatus,
       error: {
         code: 'NOT_CONFIGURED',
         message: 'BluesMinds API key missing',
         category: 'CONFIGURATION',
-        likelyCause: 'NEW_API_KEY is not set in .env',
+        likelyCause: 'BLUESMINDS_API_KEY is not set in .env',
         fixSteps: [
           'Obtain an API key from BluesMinds',
-          'Add NEW_API_KEY=your_key to .env',
+          'Add BLUESMINDS_API_KEY=your_key to .env',
           'Restart your Next.js server',
         ],
       },

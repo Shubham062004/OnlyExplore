@@ -1,6 +1,6 @@
 import { aiProvider, geminiCredential, geminiRegistry } from "@/lib/geminiConfig";
 import { GeminiError } from "@/lib/geminiApi";
-import { recordTelemetry, providerErrorCode } from "@/lib/aiTelemetry";
+import { recordTelemetry, providerErrorCode, type CacheStatus } from "@/lib/aiTelemetry";
 import { randomUUID } from "node:crypto";
 
 export function chooseRoute(intent: string, bluesMindsEnabled: boolean, env: Record<string, string | undefined> = process.env) {
@@ -30,6 +30,8 @@ export function normalizeUsage(usage?: Record<string, unknown>): ModelUsage {
 export async function routeModel<T>(options: {
   flowName: string;
   intent?: string;
+  requestId?: string;
+  cache?: CacheStatus;
   bluesMindsEnabled: boolean;
   bluesMindsModel: string;
   bluesmindsCall: () => Promise<{ data: T; model?: string; usage?: Record<string, unknown>; fallback?: boolean }>;
@@ -49,7 +51,7 @@ export async function routeModel<T>(options: {
   else if (primary === "gemini" && gemini.model !== route.alternateModel) {
     candidates.push({ provider: "gemini", model: route.alternateModel });
   }
-  const requestId = randomUUID();
+  const requestId = options.requestId ?? randomUUID();
   let lastError: unknown;
   for (const [index, attempt] of candidates.entries()) {
     const start = Date.now();
@@ -69,12 +71,12 @@ export async function routeModel<T>(options: {
         data = await options.geminiCall(model, value => { usage = normalizeUsage(value); });
       }
       if (data == null) throw new Error("Empty model response");
-      recordTelemetry({ kind: "ai", requestId, feature: options.flowName, provider, model, ...usage,
+      recordTelemetry({ kind: "ai", requestId, cache: options.cache ?? "BYPASS", feature: options.flowName, provider, model, ...usage,
         routing: route.decision, durationMs: Date.now() - start, status: "ok", retryCount: index, fallback: index > 0 || providerFallback });
       return { data, provider, model, ...usage };
     } catch (error) {
       lastError = error;
-      recordTelemetry({ kind: "ai", requestId, feature: options.flowName, provider, model, ...usage,
+      recordTelemetry({ kind: "ai", requestId, cache: options.cache ?? "BYPASS", feature: options.flowName, provider, model, ...usage,
         routing: route.decision, durationMs: Date.now() - start, status: "error", retryCount: index, errorCode: providerErrorCode(error), fallback: index > 0 });
       if (error instanceof GeminiError && ["CREDENTIALS", "QUOTA", "RATE_LIMIT", "PROVIDER_ERROR"].includes(error.code)) break;
     }

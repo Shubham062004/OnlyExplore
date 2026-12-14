@@ -8,9 +8,6 @@ import { metrics } from "@/lib/metrics";
 import { applyRateLimit } from "@/lib/rateLimit";
 import { authorizeAdmin, isAdminEmail, isAdminSession } from "@/lib/adminIdentity";
 
-const isProduction = process.env.NODE_ENV === "production";
-const useSecureCookie = isProduction && process.env.NEXTAUTH_URL?.startsWith("https://");
-
 export const authOptions: NextAuthOptions = {
   providers: [
     GoogleProvider({
@@ -116,16 +113,17 @@ export const authOptions: NextAuthOptions = {
     })
   ],
   callbacks: {
-    async signIn({ user, account }) {
+    async signIn({ user, account, profile }) {
       if (account?.provider === "google") {
-        if (isAdminEmail(user.email)) return false;
+        if (!user.email || (!profile || !("email_verified" in profile) || profile.email_verified !== true) || isAdminEmail(user.email)) return false;
+        const email = user.email.trim().toLowerCase();
         try {
           await connectDB();
-          let dbUser = await User.findOne({ email: user.email });
+          let dbUser = await User.findOne({ email });
           if (!dbUser) {
             dbUser = await User.create({
               name: user.name || "Traveler",
-              email: user.email,
+              email,
               image: user.image,
               emailVerified: true,
               role: "user",
@@ -133,7 +131,7 @@ export const authOptions: NextAuthOptions = {
           }
           user.id = dbUser._id.toString();
           (user as { role?: string }).role = "user";
-        } catch (err) {
+        } catch {
           console.error("Google account provisioning failed");
           return false;
         }
@@ -201,16 +199,5 @@ export const authOptions: NextAuthOptions = {
     error: "/auth/signin",
   },
   session: { strategy: "jwt", maxAge: 24 * 60 * 60 },
-  cookies: {
-    sessionToken: {
-      name: useSecureCookie ? "__Secure-next-auth.session-token" : "next-auth.session-token",
-      options: {
-        httpOnly: true,
-        sameSite: "lax",
-        path: "/",
-        secure: useSecureCookie,
-      },
-    },
-  },
   secret: process.env.NEXTAUTH_SECRET,
 };

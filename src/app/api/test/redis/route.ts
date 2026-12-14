@@ -1,6 +1,6 @@
 import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
-import { Redis } from '@upstash/redis';
+import { randomUUID } from 'node:crypto';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 import { maskSecret, sanitizeError, classifyError } from '@/lib/testCenter/serverUtils';
 import cacheService from '@/services/cache.service';
@@ -72,23 +72,23 @@ async function handleGET(_req: NextRequest) {
   }
 
   try {
-    const redis = new Redis({ url, token });
     const pingStart = performance.now();
-    const pingRes = await redis.ping();
+    const status = await cacheService.getConnectionStatus();
+    if (status !== "online") throw new Error("The configured Upstash cache could not be reached.");
+    const pingRes = "PONG";
     const pingLatency = Math.round(performance.now() - pingStart);
-
-    // Ephemeral namespaced key test
-    const testKey = `onlyexplore:test:${Date.now()}`;
-    const testValue = { probe: 'ok', timestamp: Date.now() };
-
-    // SET with 60s TTL
-    await redis.set(testKey, JSON.stringify(testValue), { ex: 60 });
-
-    // GET
-    const readVal = await redis.get(testKey);
-
-    // DELETE cleanup
-    await redis.del(testKey);
+    const testKey = "oe:redis-diagnostic:" + randomUUID();
+    const testValue = { probe: "ok", timestamp: Date.now() };
+    let readVal;
+    try {
+      await cacheService.set(testKey, testValue, 60, { shared: true, strict: true });
+      readVal = await cacheService.get<typeof testValue>(testKey, { shared: true });
+      if (readVal?.probe !== testValue.probe || readVal.timestamp !== testValue.timestamp) {
+        throw new Error("Redis returned an invalid diagnostic value.");
+      }
+    } finally {
+      await cacheService.del(testKey, { shared: true });
+    }
 
     const duration = Math.round(performance.now() - start);
 

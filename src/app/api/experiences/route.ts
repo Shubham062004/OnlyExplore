@@ -47,13 +47,11 @@ export async function GET(req: NextRequest) {
     }
 
     const cacheKey = `v2:experiences:${resolved.slug}:${category.toLowerCase()}`;
-    let cached = await cacheService.get<any>(cacheKey);
-
-    if (!cached) {
+    const cached = await cacheService.getOrSet(cacheKey, async () => {
       const guide = await DestinationService.generateDestinationGuide(resolved.name);
       const activities = guide?.activities || [];
 
-      cached = activities.map((act: any, idx: number) => ({
+      return activities.map((act: any, idx: number) => ({
         id: `exp-${resolved.slug}-${idx}-${(act.name || "exp").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
         name: act.name,
         category: act.category || "Sightseeing",
@@ -68,10 +66,7 @@ export async function GET(req: NextRequest) {
         description: act.description || `Explore ${act.name} in ${resolved.name}.`,
       }));
 
-      if (cached.length > 0) {
-        await cacheService.set(cacheKey, cached, 60 * 60);
-      }
-    }
+    }, 60 * 60, { validate: value => Array.isArray(value) && value.length > 0 && value.every(item => typeof item?.id === "string" && typeof item?.name === "string" && item.name.trim()) });
 
     let filtered = [...cached];
     if (category !== "All") {

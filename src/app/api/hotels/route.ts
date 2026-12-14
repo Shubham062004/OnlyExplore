@@ -35,9 +35,7 @@ export async function GET(req: NextRequest) {
     }
 
     const cacheKey = `v2:hotels:${resolved.slug}`;
-    let hotels = await cacheService.get<any[]>(cacheKey);
-
-    if (!hotels) {
+    const hotels = await cacheService.getOrSet(cacheKey, async () => {
       const [categorized, guide] = await Promise.all([
         PlacesService.fetchCategorizedPlaces(resolved),
         DestinationService.generateDestinationGuide(resolved.name).catch(() => null),
@@ -103,11 +101,8 @@ export async function GET(req: NextRequest) {
         });
       }
 
-      hotels = combined;
-      if (hotels.length > 0) {
-        await cacheService.set(cacheKey, hotels, 60 * 60).catch(() => {});
-      }
-    }
+      return combined;
+    }, 60 * 60, { validate: value => Array.isArray(value) && value.length > 0 && value.every(item => typeof item?.id === "string" && typeof item?.name === "string" && item.name.trim()) });
 
     let filtered = [...hotels];
     if (filter !== "All") {
