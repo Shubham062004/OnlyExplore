@@ -1,8 +1,9 @@
+import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 import { maskSecret, sanitizeError, classifyError } from '@/lib/testCenter/serverUtils';
 
-export async function GET(_req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const start = performance.now();
   const owKey = process.env.OPENWEATHER_API_KEY || process.env.NEXT_PUBLIC_OPENWEATHER_API_KEY;
   const waKey = process.env.WEATHER_API_KEY;
@@ -94,7 +95,7 @@ export async function GET(_req: NextRequest) {
       });
     }
 
-    const city = 'Shimla';
+    const city = req.nextUrl.searchParams.get('city')?.slice(0, 80) || 'Shimla';
     const url = `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(city)}&appid=${owKey}&units=metric`;
     const weatherRes = await fetch(url, { signal: AbortSignal.timeout(10000) });
     const duration = Math.round(performance.now() - start);
@@ -147,6 +148,7 @@ export async function GET(_req: NextRequest) {
       resultSummary: `Weather successfully retrieved for ${data.name || city}: ${tempC}°C, ${weatherDesc}.`,
       envStatus,
       data: {
+        observedUnix: data.dt,
         location: `${data.name}, ${data.sys?.country}`,
         temperatureCelsius: tempC,
         feelsLikeCelsius: Math.round(data.main?.feels_like ?? 0),
@@ -189,3 +191,5 @@ export async function GET(_req: NextRequest) {
     return NextResponse.json(res, { status: 200 });
   }
 }
+
+export const GET = adminApi(handleGET);

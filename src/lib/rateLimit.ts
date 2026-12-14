@@ -1,5 +1,3 @@
-import { NextResponse } from "next/server";
-
 interface RateLimitTracker {
   count: number;
   resetTime: number;
@@ -9,22 +7,22 @@ const rateLimitMap = new Map<string, RateLimitTracker>();
 const ATTEMPTS_LIMIT = 5;
 const RESET_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 
-export function applyRateLimit(ip: string | undefined | null) {
+export function applyRateLimit(ip: string | undefined | null, limit = ATTEMPTS_LIMIT, windowMs = RESET_WINDOW_MS) {
   const defaultIp = ip || "anonymous_ip";
   const now = Date.now();
   const record = rateLimitMap.get(defaultIp);
 
   if (!record) {
-    rateLimitMap.set(defaultIp, { count: 1, resetTime: now + RESET_WINDOW_MS });
+    rateLimitMap.set(defaultIp, { count: 1, resetTime: now + windowMs });
     return { success: true };
   }
 
-  if (now > record.resetTime) {
-    rateLimitMap.set(defaultIp, { count: 1, resetTime: now + RESET_WINDOW_MS });
+  if (now >= record.resetTime) {
+    rateLimitMap.set(defaultIp, { count: 1, resetTime: now + windowMs });
     return { success: true };
   }
 
-  if (record.count >= ATTEMPTS_LIMIT) {
+  if (record.count >= limit) {
     return { success: false, remainingTime: record.resetTime - now };
   }
 
@@ -40,4 +38,4 @@ setInterval(() => {
       rateLimitMap.delete(ip);
     }
   }
-}, RESET_WINDOW_MS);
+}, RESET_WINDOW_MS).unref();

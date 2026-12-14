@@ -1,14 +1,16 @@
+import { generateGemini } from "@/lib/geminiApi";
 import { z } from "zod";
-import { ai } from "@/ai/genkit";
 import { connectDB } from "@/lib/mongodb";
 import DestinationCache from "@/models/DestinationCache";
+import { guideQuality } from "@/lib/qualityChecks";
+import { recordTelemetry } from "@/lib/aiTelemetry";
+import { freshnessTtl, isUnexpired } from "@/lib/dataFreshness";
 import { cacheService } from "./cache.service";
 import {
   CategorizedPlaces,
   PlacesService,
   VerifiedPlace,
 } from "./places.service";
-import { WeatherService } from "./weather.service";
 import { DestinationGalleryResult, ImageService } from "./image.service";
 import { format } from "date-fns";
 import { isBadOrUnverifiedImageUrl, optimizeImageUrl } from "@/lib/imageUtils";
@@ -315,6 +317,9 @@ export interface DestinationGuideData
   coordinates?: { lat: number; lng: number };
   seasonalAdvisory?: string;
   guideVersion?: number;
+  freshness?: "cached" | "recently-updated" | "unavailable";
+  fetchedAt?: string;
+  expiresAt?: string;
   dataStatus?: "verified" | "partial" | "unavailable";
   heroImage?: string;
   heroAttribution?: string;
@@ -400,7 +405,7 @@ function isValidCachedGuide(
   data: DestinationGuideData | null | undefined,
   resolved: ResolvedDestination
 ): boolean {
-  if (!data || data.guideVersion !== 2) return false;
+  if (!data || data.guideVersion !== 3) return false;
   if (!data.coordinates || !areValidCoordinates(data.coordinates)) return false;
   if (haversineDistanceKm(resolved.coordinates, data.coordinates) > 80) return false;
   if (
@@ -444,14 +449,16 @@ export class DestinationService {
     }
 
     const tripKey = tripType.toLowerCase();
-    const redisKey = `v2:guide:${resolved.slug}:${tripKey}`;
+    const redisKey = `v3:guide:${resolved.slug}:${tripKey}`;
     const currentMonth = format(new Date(), "MMMM");
 
+    const cacheStarted = Date.now();
     // 1. Versioned Redis cache check with strict integrity verification
     try {
       const cached = await cacheService.get<DestinationGuideData>(redisKey);
-      if (isValidCachedGuide(cached, resolved)) {
-        return this.filterGenericContent(cached!);
+      if (cached && isUnexpired(cached.expiresAt) && isValidCachedGuide(cached, resolved)) {
+        recordTelemetry({ kind: "cache", feature: "destinationGuide", cache: "HIT", durationMs: Date.now() - cacheStarted });
+        return this.filterGenericContent({ ...cached, freshness: "cached" });
       }
     } catch {
       // Continue to MongoDB
@@ -463,14 +470,17 @@ export class DestinationService {
         await connectDB();
         const mongoCached = await DestinationCache.findOne({
           $or: [{ slug: resolved.slug }, { destination: resolved.slug }],
-          guideVersion: 2,
+          guideVersion: 3,
+          createdAt: { $gt: new Date(Date.now() - freshnessTtl.guideSeconds * 1000) },
         }).lean();
 
         if (mongoCached && (mongoCached as any).guideData) {
           const data = (mongoCached as any).guideData as DestinationGuideData;
-          if (isValidCachedGuide(data, resolved)) {
-            const sanitized = this.filterGenericContent(data);
-            cacheService.set(redisKey, sanitized, 30 * 60).catch(() => {});
+          if (isUnexpired(data.expiresAt) && isValidCachedGuide(data, resolved)) {
+            const sanitized = this.filterGenericContent({ ...data, freshness: "cached" });
+            const remaining = Math.max(1, Math.floor((Date.parse(data.expiresAt!) - Date.now()) / 1000));
+            await cacheService.set(redisKey, sanitized, remaining);
+            recordTelemetry({ kind: "cache", feature: "destinationGuide", cache: "HIT", durationMs: Date.now() - cacheStarted });
             return sanitized;
           }
         }
@@ -479,13 +489,15 @@ export class DestinationService {
       }
     }
 
-    // 3. Gather verified geographic facts, POIs, live weather, and verified photos in parallel
-    const [categorized, weather, gallery] = await Promise.all([
+    recordTelemetry({ kind: "cache", feature: "destinationGuide", cache: "MISS", durationMs: Date.now() - cacheStarted });
+    // Gather geographic facts, POIs and verified photos in parallel.
+    const [categorized, gallery] = await Promise.all([
       PlacesService.fetchCategorizedPlaces(resolved),
-      WeatherService.getWeatherForDestination(resolved.name, resolved.coordinates).catch(() => null),
       ImageService.fetchDestinationGallery(resolved),
     ]);
 
+    // Current conditions are loaded separately through the weather API.
+    const weather = null;
     const realAttractions = categorized.Attractions || [];
     const realHotels = categorized.Hotels || [];
     const realFood = categorized.Food || [];
@@ -546,7 +558,6 @@ VERIFIED DESTINATION FACTS (DO NOT CHANGE LOCATION OR COORDINATES):
 - Altitude: ${resolved.altitudeMeters !== null ? `${resolved.altitudeMeters} meters` : "Not high altitude / varies"}
 - Best Season: ${resolved.bestSeason || "Check seasonal weather"}
 - Seasonal Advisory: ${resolved.seasonalAdvisory || "Check local travel conditions before departure."}
-- Observed Live Weather: ${weather ? `${weather.temperature}°C, ${weather.condition || "Clear"}` : "Unavailable"}
 
 VERIFIED LOCAL PLACES FROM OPENSTREETMAP / OPENTRIPMAP / WIKIPEDIA (PRIORITIZE THESE REAL NAMES):
 - Attractions: ${JSON.stringify(realAttractions.map((a) => ({ name: a.name, dist: a.formattedDistance, desc: a.description?.slice(0, 120) })))}
@@ -577,26 +588,13 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
               maxTokens: 3200,
               timeoutMs: 25000,
             }),
-          geminiCall: () =>
-            Promise.race([
-              ai
-                .generate({
-                  model: "googleai/gemini-2.5-flash",
-                  config: {
-                    temperature: 0.4,
-                    thinkingConfig: { thinkingBudget: 0 },
-                  },
-                  prompt: guidePromptText,
-                  output: { format: "json" },
-                })
-                .then((res) => {
-                  const parsed = DestinationGuideSchema.safeParse(res.output);
-                  return parsed.success ? parsed.data : null;
-                }),
-              new Promise<null>((_, reject) =>
-                setTimeout(() => reject(new Error("Destination guide AI generation timed out")), 22000)
-              ),
-            ]),
+          geminiCall: async (model, reportUsage) => {
+            const res = await generateGemini({ model, prompt: guidePromptText, json: true });
+            reportUsage(res.usage);
+            const parsed = DestinationGuideSchema.safeParse(res.output);
+            if (!parsed.success) throw new Error("Invalid destination guide schema.");
+            return parsed.data;
+          },
         }),
         enrichNearbyWithThumbs(canonicalNearby),
         enrichNearbyWithThumbs(canonicalSimilar),
@@ -610,8 +608,6 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
       const heroImage = gallery.heroImage || "";
       const tempRangeStr = resolved.temp
         ? `${resolved.temp.min}°C – ${resolved.temp.max}°C`
-        : weather
-          ? `${weather.temperature}°C (Live)`
           : "Varies seasonally";
 
       const enrichedPlaces: EnrichedPlace[] = (output.popularPlaces || []).map((p, idx) => {
@@ -718,7 +714,7 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
         country: resolved.country,
         coordinates: resolved.coordinates,
         seasonalAdvisory: resolved.seasonalAdvisory,
-        guideVersion: 2,
+        guideVersion: 3,
         dataStatus: "verified",
         heroImage,
         heroAttribution: gallery.heroAttribution,
@@ -728,7 +724,7 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
               ? `${resolved.altitudeMeters.toLocaleString()} m`
               : output.quickFacts?.altitude || "Unavailable",
           bestTime: resolved.bestSeason || output.quickFacts?.bestTime || "Check seasonal advisory",
-          temperature: weather ? `${weather.temperature}°C (Live)` : tempRangeStr,
+          temperature: tempRangeStr,
           location:
             resolved.state && resolved.state !== resolved.name
               ? `${resolved.name}, ${resolved.state}, ${resolved.country}`
@@ -749,7 +745,12 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
         nearbyPlaces: categorized,
       };
 
-      const filteredGuide = this.filterGenericContent(assembled);
+      const now = Date.now();
+      const filteredGuide = this.filterGenericContent({ ...assembled, freshness: "recently-updated",
+        fetchedAt: new Date(now).toISOString(), expiresAt: new Date(now + freshnessTtl.guideSeconds * 1000).toISOString() });
+      const checks = guideQuality(filteredGuide, resolved.name);
+      recordTelemetry({ kind: "quality", diagnostic: "content", feature: "destinationGuide", durationMs: 0, status: "ok",
+        qualityPassed: checks.every(check => check.passed), qualityChecks: checks.filter(check => !check.passed).map(check => check.label) });
 
       // Save validated v2 guide to MongoDB & Redis
       try {
@@ -759,19 +760,18 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
           {
             destination: resolved.slug,
             slug: resolved.slug,
-            guideVersion: 2,
+            guideVersion: 3,
             guideData: filteredGuide,
             hotels: filteredGuide.hotels,
             restaurants: realFood,
             activities: filteredGuide.activities,
-            weatherSnapshot: weather,
             images: gallery.heroImage ? [gallery.heroImage] : [],
             coordinates: resolved.coordinates,
             createdAt: new Date(),
           },
           { upsert: true, new: true }
         );
-        await cacheService.set(redisKey, filteredGuide, 30 * 60);
+        await cacheService.set(redisKey, filteredGuide, freshnessTtl.guideSeconds);
       } catch (saveErr) {
         console.warn("[DestinationService] Cache write failed:", saveErr);
       }
@@ -867,7 +867,8 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
       return {
         destination,
         dataStatus: "unavailable",
-        guideVersion: 2,
+        freshness: "unavailable",
+        guideVersion: 3,
         hero: {
           title: destination,
           description: `Destination guide details for ${destination} are currently unavailable.`,
@@ -927,7 +928,8 @@ STRICT ACCURACY RULES (NON-NEGOTIABLE):
       coordinates: resolved.coordinates,
       seasonalAdvisory: resolved.seasonalAdvisory,
       dataStatus: "partial",
-      guideVersion: 2,
+      freshness: "recently-updated",
+      guideVersion: 3,
       heroImage: hero,
       heroAttribution: gallery?.heroAttribution,
       hero: {

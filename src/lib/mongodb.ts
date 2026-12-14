@@ -13,8 +13,8 @@ if (!cached) {
   cached = (global as any).mongoose = { conn: null, promise: null };
 }
 
-export const connectDB = async () => {
-  validateEnv();
+export const connectDB = async (options?: { validateConfiguration?: boolean }) => {
+  if (options?.validateConfiguration !== false) validateEnv();
 
   if (cached.conn) {
     return cached.conn;

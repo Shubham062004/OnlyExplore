@@ -1,4 +1,7 @@
 import crypto from "crypto";
+import { freshnessTtl, isUnexpired } from "@/lib/dataFreshness";
+import { itineraryQuality } from "@/lib/qualityChecks";
+import { recordTelemetry } from "@/lib/aiTelemetry";
 import { cacheService } from "./cache.service";
 import {
   generateTravelItinerary,
@@ -21,7 +24,7 @@ export class AiService {
     return extractCleanDestinationName(inputDest) || inputDest?.trim() || "India";
   }
 
-  static hashInput(input: any): string {
+  static hashInput(input: unknown): string {
     return crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex");
   }
 
@@ -30,7 +33,8 @@ export class AiService {
    * Never permanently caches degraded fallbacks.
    */
   static async generateItinerary(
-    input: GenerateTravelItineraryInput
+    input: GenerateTravelItineraryInput,
+    ownerId?: string,
   ): Promise<GenerateTravelItineraryOutput> {
     const cleanDest = this.cleanDestination(input.destination);
     const resolved = await resolveDestinationIdentity(cleanDest).catch(() => null);
@@ -46,42 +50,38 @@ export class AiService {
     };
 
     const inputHash = this.hashInput({
+      ownerId,
       destination: (resolved?.slug || displayDest).toLowerCase(),
+      originalDestination: input.destination,
+      context: sanitizedInput.context,
       duration: sanitizedInput.duration,
       budget: sanitizedInput.budget,
       interests: sanitizedInput.interests,
       plan: sanitizedInput.plan,
     });
-    const cacheKey = `v2:itinerary:${inputHash}`;
+    const cacheKey = `v3:itinerary:private:${inputHash}`;
 
-    const cached = await cacheService.get<GenerateTravelItineraryOutput>(cacheKey);
-    if (cached && cached.days?.length > 0) {
-      return cached;
-    }
+    const start = Date.now();
+    const cached = ownerId ? await cacheService.get<{ data: GenerateTravelItineraryOutput; expiresAt: string }>(cacheKey) : null;
+    const hit = Boolean(cached?.data?.days?.length && isUnexpired(cached.expiresAt));
+    recordTelemetry({ kind: "cache", feature: "itinerary", durationMs: Date.now() - start, cache: hit ? "HIT" : cached ? "EXPIRED" : ownerId ? "MISS" : "BYPASS" });
+    if (hit && cached) return cached.data;
 
-    let lastError: any = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const result = await generateTravelItinerary(sanitizedInput);
-        if (result && result.days && result.days.length > 0) {
-          await cacheService.set(cacheKey, result, 24 * 60 * 60);
-          return result;
-        }
-      } catch (err: any) {
-        lastError = err;
-        const msg = String(err?.message || err).toLowerCase();
-        console.warn(`[AiService] Attempt ${attempt} failed:`, err?.message || err);
-        if (msg.includes("timed out") || msg.includes("429") || msg.includes("quota")) {
-          break;
-        }
+    try {
+      const result = await generateTravelItinerary(sanitizedInput);
+      const checks = itineraryQuality(result);
+      const passed = checks.every(check => check.passed);
+      recordTelemetry({ kind: "quality", diagnostic: "content", feature: "itinerary", durationMs: 0, status: "ok",
+        qualityPassed: passed, qualityChecks: checks.filter(check => !check.passed).map(check => check.label) });
+      if (ownerId && passed) {
+        const ttl = freshnessTtl.privateItinerarySeconds;
+        await cacheService.set(cacheKey, { data: result, expiresAt: new Date(Date.now() + ttl * 1000).toISOString() }, ttl);
       }
+      return result;
+    } catch (error) {
+      if (resolved) return this.generateCuratedFallback(sanitizedInput);
+      throw error;
     }
-
-    // Build real grounded fallback ONLY for resolvable destinations (do not cache as AI plan)
-    if (resolved) {
-      return this.generateCuratedFallback(sanitizedInput);
-    }
-    throw lastError || new Error(`Unable to generate itinerary for "${input.destination}".`);
   }
 
   /**
@@ -162,7 +162,7 @@ export class AiService {
         currency: resolved?.country === "India" ? "INR (₹)" : "Local Currency",
         language: "Local & English",
         averageTemperature: weather
-          ? `${weather.temperature}°C (Live)`
+          ? `${weather.temperature}°C (observed)`
           : resolved?.temp
             ? `${resolved.temp.min}°C – ${resolved.temp.max}°C`
             : "Varies seasonally",
@@ -211,23 +211,7 @@ export class AiService {
   }
 
   static async editItinerary(input: EditItineraryInput): Promise<EditItineraryOutput> {
-    let lastError: any = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const result = await editItinerary(input);
-        if (result) return result;
-      } catch (err: any) {
-        lastError = err;
-        console.warn(`[AiService] Edit attempt ${attempt} failed:`, err?.message || err);
-        if (String(err?.message || "").toLowerCase().includes("timed out")) {
-          break;
-        }
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 600));
-        }
-      }
-    }
-    throw lastError || new Error("AI itinerary editing failed after retries.");
+    return editItinerary(input);
   }
 }
 

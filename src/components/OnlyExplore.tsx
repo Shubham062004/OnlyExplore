@@ -1,5 +1,7 @@
 "use client";
 
+import { classifyTravelRequest } from "@/lib/travelRequest";
+
 import { useState, useRef, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -278,10 +280,47 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
     // Check if this is an explicit new trip intent while an itinerary is already present
     const isExplicitNewTrip = /\b(new trip|plan a trip to|plan trip to|start over|change destination to)\b/i.test(query);
 
-    if (!currentItinerary || isExplicitNewTrip) {
+    const request = classifyTravelRequest(query);
+    const isActiveEdit = currentItinerary && /^(?:please )?(?:change|update|edit|remove|replace|add|include|swap|move|reduce|increase|reorder)\b/i.test(query);
+    if (!isExplicitNewTrip && !isActiveEdit && ["attractions", "live", "comparison", "text", "distance", "destination", "listings", "budget"].includes(request.intent)) {
+      await answerTravelQuestion(query, request.intent !== "attractions");
+    } else if (!currentItinerary || isExplicitNewTrip) {
       await generateNewItinerary(query);
     } else {
       await editExistingItinerary(query);
+    }
+  }
+
+  async function answerTravelQuestion(query: string, includeContext: boolean) {
+    inFlightRef.current = true;
+    setIsLoading(true);
+    setProgressStep("Looking up travel information...");
+    setWorkspaceError(null);
+    const timestamp = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    setChatHistory(prev => [...prev, { type: "user", content: query, timestamp: timestamp() }]);
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: query, chatId: includeContext ? currentChatId : undefined }),
+        signal: AbortSignal.timeout(55000),
+      });
+      const response = await res.json();
+      if (!res.ok || typeof response.text !== "string") throw new Error("Could not answer the travel question.");
+      setChatHistory(prev => [...prev, { type: "bot", content: response.text, timestamp: timestamp() }]);
+      if (currentChatId && session?.user) {
+        for (const [role, content] of [["user", query], ["assistant", response.text]]) {
+          await fetch("/api/messages", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chatId: currentChatId, role, content }),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      setChatHistory(prev => [...prev, { type: "bot", content: "Could not answer the travel question. Please try again.", timestamp: timestamp() }]);
+    } finally {
+      inFlightRef.current = false;
+      setIsLoading(false);
     }
   }
 
@@ -323,8 +362,8 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
         signal: controller.signal,
         body: JSON.stringify({
           destination: exactPrompt,
-          duration: '4 days',
-          budget: '35000',
+          duration: (exactPrompt.match(/\b(\d{1,2})[ -]days?\b/i)?.[1] || "4") + " days",
+          budget: exactPrompt.match(/(?:₹|\bINR\s+)([0-9,]+)\b/i)?.[1].replaceAll(",", "") || "35000",
           interests: exactPrompt,
           plan: 'pro'
         }),
@@ -449,6 +488,7 @@ export default function OnlyExplore({ initialChatId }: { initialChatId?: string 
           itinerary: currentItinerary,
           currentItinerary,
           editRequest: editPrompt,
+          chatId: currentChatId,
         }),
       });
 

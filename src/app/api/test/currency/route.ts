@@ -1,8 +1,9 @@
+import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 import { convertUSDToINR, formatCurrency } from '@/lib/currency';
 
-export async function GET(_req: NextRequest) {
+async function handleGET(_req: NextRequest) {
   const start = performance.now();
 
   const envStatus = [
@@ -94,3 +95,5 @@ export async function GET(_req: NextRequest) {
     return NextResponse.json(res, { status: 200 });
   }
 }
+
+export const GET = adminApi(handleGET);

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { freshnessTtl, isUnexpired, liveTimestamps } from "@/lib/dataFreshness";
 import { cacheService } from "@/services/cache.service";
 import {
   areValidCoordinates,
@@ -49,17 +50,18 @@ export async function GET(req: NextRequest) {
 
     const displayName = resolved?.name || cleanName || "Destination";
     const slug = resolved?.slug || (cleanName ? toDestinationSlug(cleanName) : `${coords!.lat.toFixed(2)}_${coords!.lng.toFixed(2)}`);
-    const cacheKey = `v2:weather:card:${slug}`;
+    const cacheKey = `v3:weather:card:${slug}:${coords?.lat.toFixed(3)}:${coords?.lng.toFixed(3)}`;
 
     const cachedData = await cacheService.get<any>(cacheKey);
-    if (cachedData) {
-      return NextResponse.json({ success: true, available: true, data: cachedData, cached: true });
+    if (cachedData && isUnexpired(cachedData.expiresAt)) {
+      return NextResponse.json({ success: true, available: true, data: { ...cachedData, freshness: "cached" }, cached: true });
     }
 
     const owKey = process.env.OPENWEATHER_API_KEY || process.env.NEXT_PUBLIC_OPENWEATHER_API_KEY;
     const waKey = process.env.WEATHER_API_KEY;
 
     let current: any = null;
+    let timing: ReturnType<typeof liveTimestamps> = null;
     let dailyForecast: any[] = [];
     let source = "unavailable";
 
@@ -79,6 +81,8 @@ export async function GET(req: NextRequest) {
 
         if (currRes.ok) {
           const w = await currRes.json();
+          timing = liveTimestamps(w.dt, freshnessTtl.weatherSeconds);
+          if (!timing || !Number.isFinite(w.main?.temp)) throw new Error("Weather observation unavailable");
           source = "openweather";
           current = {
             temp: Math.round(Number(w.main?.temp ?? 0)),
@@ -145,7 +149,9 @@ export async function GET(req: NextRequest) {
           const c = wa?.current;
           const fDays = wa?.forecast?.forecastday || [];
 
-          if (!current && c) {
+          const secondaryTiming = liveTimestamps(c?.last_updated_epoch, freshnessTtl.weatherSeconds);
+          if (!current && secondaryTiming && Number.isFinite(c?.temp_c)) {
+            timing = secondaryTiming;
             source = "weatherapi";
             current = {
               temp: Math.round(Number(c.temp_c)),
@@ -185,10 +191,11 @@ export async function GET(req: NextRequest) {
     }
 
     // Do NOT invent fake temperatures or fake dates if live providers failed!
-    if (!current) {
+    if (!current || !timing) {
       return NextResponse.json({
         success: true,
         available: false,
+        freshness: "unavailable",
         data: null,
         message: `Live weather data is currently unavailable for ${displayName}.`,
       });
@@ -244,10 +251,12 @@ export async function GET(req: NextRequest) {
         warnings,
         packingSuggestions,
       },
-      updatedAt: new Date().toISOString(),
+      ...timing,
+      updatedAt: timing.fetchedAt,
+      freshness: "live",
     };
 
-    await cacheService.set(cacheKey, responsePayload, 15 * 60).catch(() => {});
+    await cacheService.set(cacheKey, responsePayload, freshnessTtl.weatherSeconds).catch(() => {});
     return NextResponse.json({ success: true, available: true, data: responsePayload, cached: false });
   } catch (error: any) {
     console.error("[Weather API] Error:", error);

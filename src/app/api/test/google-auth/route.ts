@@ -1,8 +1,9 @@
+import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 import { maskSecret, sanitizeError } from '@/lib/testCenter/serverUtils';
 
-export async function GET(_req: NextRequest) {
+async function handleGET(_req: NextRequest) {
   const start = performance.now();
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
@@ -44,6 +45,7 @@ export async function GET(_req: NextRequest) {
   if (!clientId) missing.push('GOOGLE_CLIENT_ID');
   if (!clientSecret) missing.push('GOOGLE_CLIENT_SECRET');
   if (!nextAuthSecret) missing.push('NEXTAUTH_SECRET');
+  if (!nextAuthUrl) missing.push('NEXTAUTH_URL');
 
   if (missing.length > 0 || !clientId || !clientSecret || !nextAuthSecret) {
     const res: NormalizedTestResult = {
@@ -89,19 +91,20 @@ export async function GET(_req: NextRequest) {
     const discoveryData = await discoveryRes.json();
 
     // 2. Validate client ID format
+    const canonicalOrigin = nextAuthUrl === "http://localhost:9002" || nextAuthUrl === "https://onlyexplore.me";
     const isValidFormat = clientId.endsWith('.apps.googleusercontent.com');
 
     const res: NormalizedTestResult = {
-      success: true,
+      success: canonicalOrigin && isValidFormat,
       service: 'Google OAuth (NextAuth)',
       category: 'Authentication & Security',
       configured: true,
-      authenticated: true,
+      authenticated: false,
       reachable: true,
       httpStatus: 200,
       responseTimeMs: duration,
       testedAt: new Date().toISOString(),
-      resultSummary: `Google OAuth OpenID configuration reachable. Client ID format: ${isValidFormat ? 'Valid' : 'Warning'}.`,
+      resultSummary: `Google OAuth OpenID configuration reachable. Client ID format: ${isValidFormat ? "valid" : "invalid"}. Callback origin: ${canonicalOrigin ? "matches approved values" : "outside approved values"}. Browser consent and callback are verified separately.`,
       envStatus,
       data: {
         issuer: discoveryData.issuer,
@@ -110,7 +113,8 @@ export async function GET(_req: NextRequest) {
         userInfoEndpoint: discoveryData.userinfo_endpoint,
         clientIdFormatValid: isValidFormat,
         nextAuthUrl: nextAuthUrl || 'http://localhost:9002',
-        expectedRedirectUri: `${nextAuthUrl || 'http://localhost:9002'}/api/auth/callback/google`,
+        expectedRedirectUri: `${nextAuthUrl?.replace(/\/$/, "")}/api/auth/callback/google`,
+        canonicalOrigin,
       },
       capabilities: {
         googleSso: 'supported',
@@ -145,3 +149,5 @@ export async function GET(_req: NextRequest) {
     return NextResponse.json(res, { status: 200 });
   }
 }
+
+export const GET = adminApi(handleGET);

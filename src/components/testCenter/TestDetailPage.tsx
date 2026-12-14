@@ -305,6 +305,13 @@ export const TestDetailPage: React.FC<TestDetailPageProps> = ({
           </div>
         )}
 
+        {result?.quality && <section className="rounded-2xl border border-violet-100 bg-white p-5">
+          <h2 className="font-semibold">Response quality</h2>
+          <ul className="mt-2 space-y-1 text-sm text-slate-700">{result.quality.checks.map(check =>
+            <li key={check.label}>{check.label} · {check.passed ? "Passed" : "Failed"}</li>)}
+          </ul>
+        </section>}
+
         {/* API Response Data Viewer */}
         <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between mb-3">

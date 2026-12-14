@@ -1,3 +1,4 @@
+import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 import { maskSecret, sanitizeError, classifyError } from '@/lib/testCenter/serverUtils';
@@ -126,7 +127,7 @@ async function runBluesMindsProbe(prompt: string, requestedModel?: string) {
   }
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const prompt =
     req.nextUrl.searchParams.get('prompt') ||
     'Explain quantum entanglement in one paragraph.';
@@ -134,7 +135,7 @@ export async function GET(req: NextRequest) {
   return runBluesMindsProbe(prompt, model);
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const prompt =
     String(body?.prompt || '').trim() ||
@@ -142,3 +143,6 @@ export async function POST(req: NextRequest) {
   const model = body?.model ? String(body.model).trim() : undefined;
   return runBluesMindsProbe(prompt, model);
 }
+
+export const GET = adminApi(handleGET);
+export const POST = adminApi(handlePOST);

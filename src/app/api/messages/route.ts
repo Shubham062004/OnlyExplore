@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import { after } from "next/server";
+import { extractContextNote } from "@/lib/conversationContext";
 import { authOptions } from "@/lib/auth";
 import { connectDB } from "@/lib/mongodb";
 import Chat from "@/models/Chat";
@@ -12,7 +14,7 @@ export async function POST(req: Request) {
   const startTime = Date.now();
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user || !(session.user as any).id) {
+    if (!session?.user || !(session.user as { id?: string }).id) {
       metrics.trackApiDuration("/api/messages (POST)", Date.now() - startTime);
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
@@ -37,7 +39,7 @@ export async function POST(req: Request) {
 
     await connectDB();
 
-    const chat = await Chat.findOne({ _id: chatId, userId: (session.user as any).id }).lean();
+    const chat = await Chat.findOne({ _id: chatId, userId: (session.user as { id?: string }).id }).lean();
     if (!chat) {
       metrics.trackApiDuration("/api/messages (POST)", Date.now() - startTime);
       return NextResponse.json({ success: false, error: "Chat not found or unauthorized" }, { status: 404 });
@@ -49,6 +51,17 @@ export async function POST(req: Request) {
       content,
     });
 
+    if (role === "user") {
+      const note = extractContextNote(content);
+      const filter = { _id: chat._id, userId: (session.user as { id?: string }).id };
+      after(async () => {
+        try {
+          await Chat.updateOne(filter, note ? { $push: { contextNotes: { $each: [note], $slice: -8 } } } : { $set: { updatedAt: new Date() } });
+        } catch {
+          logger.warn("Could not update private conversation context");
+        }
+      });
+    }
     metrics.trackApiDuration("/api/messages (POST)", Date.now() - startTime);
     return NextResponse.json(newMessage, { status: 201 });
   } catch (error: any) {
@@ -62,7 +75,7 @@ export async function GET(req: Request) {
   const startTime = Date.now();
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user || !(session.user as any).id) {
+    if (!session?.user || !(session.user as { id?: string }).id) {
       metrics.trackApiDuration("/api/messages (GET)", Date.now() - startTime);
       return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
     }
@@ -77,7 +90,7 @@ export async function GET(req: Request) {
 
     await connectDB();
 
-    const chat = await Chat.findOne({ _id: chatId, userId: (session.user as any).id }).lean();
+    const chat = await Chat.findOne({ _id: chatId, userId: (session.user as { id?: string }).id }).lean();
     if (!chat) {
       metrics.trackApiDuration("/api/messages (GET)", Date.now() - startTime);
       return NextResponse.json({ success: false, error: "Chat not found or unauthorized" }, { status: 404 });

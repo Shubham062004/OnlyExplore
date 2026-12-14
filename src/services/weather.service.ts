@@ -1,3 +1,4 @@
+import { freshnessTtl, liveTimestamps, isUnexpired } from "@/lib/dataFreshness";
 import { cacheService } from "./cache.service";
 import {
   areValidCoordinates,
@@ -6,6 +7,10 @@ import {
 import { extractCleanDestinationName, toDestinationSlug } from "@/lib/destinationRegistry";
 
 export interface WeatherForecast {
+  freshness: "live" | "cached";
+  fetchedAt: string;
+  expiresAt: string;
+  observedAt: string;
   temperature: number;
   humidity: number;
   windSpeed: number;
@@ -14,6 +19,7 @@ export interface WeatherForecast {
   forecast7Days: Array<{
     day: string;
     date: string;
+    isoDate?: string;
     tempMin: number;
     tempMax: number;
     condition: string;
@@ -39,11 +45,11 @@ export class WeatherService {
     }
 
     const slug = resolved?.slug || toDestinationSlug(cleanName);
-    const cacheKey = `v2:weather:summary:${slug}`;
+    const cacheKey = `v3:weather:summary:${slug}:${coords.lat.toFixed(3)}:${coords.lng.toFixed(3)}`;
 
     const cached = await cacheService.get<WeatherForecast>(cacheKey);
-    if (cached) {
-      return cached;
+    if (cached && isUnexpired(cached.expiresAt)) {
+      return { ...cached, freshness: "cached" };
     }
 
     // 1. Try OpenWeather by verified lat/lon ONLY (never ambiguously by city name alone!)
@@ -56,16 +62,19 @@ export class WeatherService {
         );
         if (res.ok) {
           const data = await res.json();
+          const timing = liveTimestamps(data.dt, freshnessTtl.weatherSeconds);
+          if (!timing || !Number.isFinite(data.main?.temp)) throw new Error("Weather observation unavailable");
           const forecast: WeatherForecast = {
-            temperature: Math.round(Number(data.main?.temp ?? 20)),
+            ...timing, freshness: "live",
+            temperature: Math.round(data.main.temp),
             humidity: Math.round(Number(data.main?.humidity ?? 55)),
             windSpeed: Math.round(Number(data.wind?.speed ?? 0) * 3.6),
-            rainProbability: Number(data.clouds?.all ?? 0),
+            rainProbability: 0,
             condition: data.weather?.[0]?.main || "Clear",
             forecast7Days: [],
             source: "openweather",
           };
-          await cacheService.set(cacheKey, forecast, 15 * 60).catch(() => {});
+          await cacheService.set(cacheKey, forecast, freshnessTtl.weatherSeconds).catch(() => {});
           return forecast;
         }
       } catch {
@@ -85,6 +94,7 @@ export class WeatherService {
           const data = await res.json();
           const curr = data?.current;
           const days = (data?.forecast?.forecastday || []).map((d: any) => ({
+            isoDate: d.date,
             day: new Date(d.date).toLocaleDateString("en-US", { weekday: "short" }),
             date: new Date(d.date).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
             tempMin: Math.round(Number(d.day?.mintemp_c ?? 0)),
@@ -94,9 +104,11 @@ export class WeatherService {
             pop: Number(d.day?.daily_chance_of_rain ?? 0),
           }));
 
-          if (curr) {
+          const timing = liveTimestamps(curr?.last_updated_epoch, freshnessTtl.weatherSeconds);
+          if (timing && Number.isFinite(curr?.temp_c)) {
             const forecast: WeatherForecast = {
-              temperature: Math.round(Number(curr.temp_c ?? 20)),
+              ...timing, freshness: "live",
+              temperature: Math.round(curr.temp_c),
               humidity: Math.round(Number(curr.humidity ?? 55)),
               windSpeed: Math.round(Number(curr.wind_kph ?? 0)),
               rainProbability: Number(days[0]?.pop ?? curr.cloud ?? 0),
@@ -104,7 +116,7 @@ export class WeatherService {
               forecast7Days: days,
               source: "weatherapi",
             };
-            await cacheService.set(cacheKey, forecast, 15 * 60).catch(() => {});
+            await cacheService.set(cacheKey, forecast, freshnessTtl.weatherSeconds).catch(() => {});
             return forecast;
           }
         }

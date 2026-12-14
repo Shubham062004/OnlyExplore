@@ -6,6 +6,7 @@ import { connectDB } from "@/lib/mongodb";
 import User from "@/models/User";
 import { metrics } from "@/lib/metrics";
 import { applyRateLimit } from "@/lib/rateLimit";
+import { authorizeAdmin, isAdminEmail, isAdminSession } from "@/lib/adminIdentity";
 
 const isProduction = process.env.NODE_ENV === "production";
 const useSecureCookie = isProduction && process.env.NEXTAUTH_URL?.startsWith("https://");
@@ -29,6 +30,12 @@ export const authOptions: NextAuthOptions = {
         if (!emailOrPhone || !password) {
           metrics.trackAuthAttempt("credentials", false);
           throw new Error("Missing credentials");
+        }
+
+        if (isAdminEmail(emailOrPhone)) {
+          const admin = await authorizeAdmin(password).catch(() => null);
+          if (!admin) throw new Error("Invalid credentials or too many attempts.");
+          return admin;
         }
 
         const rateLimitRes = applyRateLimit(emailOrPhone || "anon");
@@ -111,6 +118,7 @@ export const authOptions: NextAuthOptions = {
   callbacks: {
     async signIn({ user, account }) {
       if (account?.provider === "google") {
+        if (isAdminEmail(user.email)) return false;
         try {
           await connectDB();
           let dbUser = await User.findOne({ email: user.email });
@@ -124,9 +132,10 @@ export const authOptions: NextAuthOptions = {
             });
           }
           user.id = dbUser._id.toString();
-          (user as any).role = dbUser.role || "user";
+          (user as { role?: string }).role = "user";
         } catch (err) {
-          console.error("Error provisioning Google user:", err);
+          console.error("Google account provisioning failed");
+          return false;
         }
       }
       return true;
@@ -144,7 +153,7 @@ export const authOptions: NextAuthOptions = {
       }
       if (user) {
         token.id = user.id || token.sub;
-        token.role = (user as any).role || "user";
+        token.adminSignature = (user as { adminSignature?: string }).adminSignature;
         token.plan = "pro";
         token.phone = (user as any).phone;
         token.emailVerified = (user as any).emailVerified || false;
@@ -159,6 +168,7 @@ export const authOptions: NextAuthOptions = {
       if (!token.id && token.sub) {
         token.id = token.sub;
       }
+      token.role = isAdminSession(token.id, token.adminSignature) ? "admin" : "user";
       return token;
     },
     async session({ session, token }) {

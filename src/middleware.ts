@@ -7,6 +7,7 @@ export async function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
 
   const isApiRoute = pathname.startsWith("/api/");
+  const isAdminRoute = /^\/(?:api\/)?(?:admin|test)(?:\/|$)/.test(pathname);
 
   if (!token) {
     if (isApiRoute) {
@@ -19,11 +20,21 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(signInUrl);
   }
 
+  if (isAdminRoute && token.role !== "admin") {
+    return isApiRoute
+      ? NextResponse.json({ error: "Forbidden" }, { status: 403 })
+      : NextResponse.redirect(new URL("/", req.url));
+  }
+
   return NextResponse.next();
 }
 
 export const config = {
   matcher: [
+    "/admin/:path*",
+    "/test/:path*",
+    "/api/admin/:path*",
+    "/api/test/:path*",
     "/chat/:path*",
     "/profile/:path*",
     "/api/chats",

@@ -1,8 +1,9 @@
+import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 import { maskSecret, sanitizeError, classifyError } from '@/lib/testCenter/serverUtils';
 
-export async function GET(_req: NextRequest) {
+async function handleGET(_req: NextRequest) {
   const start = performance.now();
   const accessKey = process.env.UNSPLASH_ACCESS_KEY || process.env.NEXT_PUBLIC_UNSPLASH_ACCESS_KEY;
 
@@ -155,3 +156,5 @@ export async function GET(_req: NextRequest) {
     return NextResponse.json(res, { status: 200 });
   }
 }
+
+export const GET = adminApi(handleGET);

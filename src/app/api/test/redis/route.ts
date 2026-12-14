@@ -1,10 +1,11 @@
+import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { Redis } from '@upstash/redis';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 import { maskSecret, sanitizeError, classifyError } from '@/lib/testCenter/serverUtils';
 import cacheService from '@/services/cache.service';
 
-export async function GET(_req: NextRequest) {
+async function handleGET(_req: NextRequest) {
   const start = performance.now();
   const url = process.env.UPSTASH_REDIS_REST_URL;
   const token = process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -146,3 +147,5 @@ export async function GET(_req: NextRequest) {
     return NextResponse.json(res, { status: 200 });
   }
 }
+
+export const GET = adminApi(handleGET);

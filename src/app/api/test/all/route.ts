@@ -1,3 +1,5 @@
+import { applyRateLimit } from "@/lib/rateLimit";
+import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 
@@ -28,7 +30,10 @@ interface TestRunnerEntry {
   run: (req: NextRequest) => Promise<NextResponse>;
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
+  const limit = applyRateLimit("admin:batch-diagnostics", 2, 60000);
+  if (!limit.success) return NextResponse.json({ error: "Diagnostics are rate-limited. Try again shortly." }, { status: 429 });
+  const selected = new Set(req.nextUrl.searchParams.getAll("id"));
   const overallStart = performance.now();
 
   // Safe read-only tests (Email and SMS run config checks only, no messages sent)
@@ -55,12 +60,17 @@ export async function GET(req: NextRequest) {
     { id: 'opentripmap', name: 'OpenTripMap', run: testOpenTripMap },
   ];
 
-  // Execute in parallel with Promise.allSettled
-  const results = await Promise.allSettled(
-    testSuite.map(async (testItem) => {
+  const activeTests = testSuite.filter(item => !selected.size || selected.has(item.id));
+  if (!activeTests.length) return NextResponse.json({ error: "Choose at least one available diagnostic." }, { status: 400 });
+  // Use small concurrent batches to limit outbound load.
+  const results = [];
+  for (let offset = 0; offset < activeTests.length; offset += 3) {
+    results.push(...await Promise.allSettled(
+    activeTests.slice(offset, offset + 3).map(async (testItem) => {
       const itemStart = performance.now();
       try {
-        const nextRes = await testItem.run(req);
+        const url = new URL("/api/test/" + testItem.id, req.url);
+        const nextRes = await testItem.run(new NextRequest(url, { headers: req.headers }));
         const data: NormalizedTestResult = await nextRes.json();
         return {
           id: testItem.id,
@@ -68,7 +78,7 @@ export async function GET(req: NextRequest) {
           status: 'fulfilled' as const,
           result: data,
         };
-      } catch (err: any) {
+      } catch {
         const duration = Math.round(performance.now() - itemStart);
         const fallback: NormalizedTestResult = {
           success: false,
@@ -80,11 +90,11 @@ export async function GET(req: NextRequest) {
           httpStatus: 500,
           responseTimeMs: duration,
           testedAt: new Date().toISOString(),
-          resultSummary: `Execution error: ${err.message}`,
+          resultSummary: "Diagnostic could not be completed.",
           envStatus: [],
           error: {
             code: 'RUNNER_ERROR',
-            message: err.message,
+            message: 'Diagnostic handler failed.',
             category: 'UNKNOWN',
           },
         };
@@ -96,7 +106,8 @@ export async function GET(req: NextRequest) {
         };
       }
     })
-  );
+    ));
+  }
 
   const totalDuration = Math.round(performance.now() - overallStart);
 
@@ -114,7 +125,7 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     success: true,
-    totalTests: testSuite.length,
+    totalTests: activeTests.length,
     passedCount,
     configuredCount,
     totalDurationMs: totalDuration,
@@ -122,3 +133,5 @@ export async function GET(req: NextRequest) {
     results: mappedResults,
   });
 }
+
+export const GET = adminApi(handleGET);

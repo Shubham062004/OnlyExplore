@@ -1,9 +1,10 @@
+import { adminApi } from "@/lib/adminAccess";
 import { NextRequest, NextResponse } from 'next/server';
 import { NormalizedTestResult } from '@/lib/testCenter/types';
 import { maskSecret, sanitizeError, classifyError } from '@/lib/testCenter/serverUtils';
 import { sendEmail } from '@/lib/email';
 
-export async function GET(_req: NextRequest) {
+async function handleGET(_req: NextRequest) {
   const start = performance.now();
   const apiKey = process.env.RESEND_API_KEY;
 
@@ -171,7 +172,7 @@ export async function GET(_req: NextRequest) {
 /**
  * Explicit manual action ONLY to send a test email when the user triggers it from the detail page.
  */
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const start = performance.now();
   try {
     const body = await req.json();
@@ -211,3 +212,6 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const GET = adminApi(handleGET);
+export const POST = adminApi(handlePOST);

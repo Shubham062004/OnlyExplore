@@ -1,4 +1,6 @@
-'use server';
+"use server";
+
+import { generateGemini } from "@/lib/geminiApi";
 
 /**
  * @fileOverview Summarizes a travel itinerary for quick review.
@@ -22,13 +24,6 @@ export async function summarizeItinerary(itinerary: SummarizeItineraryInput): Pr
   return summarizeItineraryFlow(itinerary);
 }
 
-const summarizeItineraryPrompt = ai.definePrompt({
-  name: 'summarizeItineraryPrompt',
-  input: {schema: SummarizeItineraryInputSchema},
-  output: {schema: SummarizeItineraryOutputSchema},
-  prompt: `Summarize the following travel itinerary in a concise and informative way:\n\n{{{itinerary}}}`,
-});
-
 const summarizeItineraryFlow = ai.defineFlow(
   {
     name: 'summarizeItineraryFlow',
@@ -38,6 +33,7 @@ const summarizeItineraryFlow = ai.defineFlow(
   async itinerary => {
     const {data} = await generateWithAiFallback({
       flowName: 'summarizeItinerary',
+      intent: 'summarization',
       bluesmindsCall: async () => {
         const res = await callBluesMindsChat({
           prompt: `Summarize the following travel itinerary in a concise and informative way:\n\n${itinerary}`,
@@ -45,11 +41,12 @@ const summarizeItineraryFlow = ai.defineFlow(
           maxTokens: 700,
           timeoutMs: 12000,
         });
-        return { data: res.text, model: res.model, durationMs: res.durationMs };
+        return { data: res.text, model: res.model, durationMs: res.durationMs, usage: res.usage, fallback: res.fallback };
       },
-      geminiCall: async () => {
-        const {output} = await summarizeItineraryPrompt(itinerary);
-        return output!;
+      geminiCall: async (model, reportUsage) => {
+        const result = await generateGemini({ model, prompt: "Summarize this itinerary concisely, preserving confirmed trip details:\n" + itinerary, maxOutputTokens: 1024 });
+        reportUsage(result.usage);
+        return result.text;
       },
     });
     return data;

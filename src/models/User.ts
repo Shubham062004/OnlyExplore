@@ -27,7 +27,7 @@ const UserSchema = new Schema<IUser>(
     name: { type: String, required: false },
     email: { type: String, required: false, unique: true, sparse: true },
     password: { type: String, required: false },
-    role: { type: String, default: "free" },
+    role: { type: String, default: "user" },
     emailVerified: { type: Boolean, default: false },
     verificationToken: { type: String, required: false },
     verificationTokenExpires: { type: Date, required: false },

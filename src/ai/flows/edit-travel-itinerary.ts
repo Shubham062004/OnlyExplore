@@ -1,4 +1,6 @@
-'use server';
+"use server";
+
+import { generateGemini } from "@/lib/geminiApi";
 
 import { ai } from '@/ai/genkit';
 import { z } from 'genkit';
@@ -48,8 +50,18 @@ const ItinerarySchema = z.object({
   notes: z.string().optional(),
 });
 
+const EditOutput = z.object({ updatedItinerary: ItinerarySchema });
+
+function validateEdit(value: unknown) {
+  const result = EditOutput.safeParse(value && typeof value === "object" && "updatedItinerary" in value ? value : { updatedItinerary: value });
+  if (!result.success) throw new Error("Invalid itinerary schema");
+  return result.data;
+}
+
 const EditItineraryInputSchema = z.object({
   itinerary: z.string().describe('The current travel itinerary as a JSON string.'),
+  context: z.string().optional(),
+  scopedDay: z.boolean().optional(),
   editRequest: z.string().describe('Requested change to the itinerary.'),
 });
 export type EditItineraryInput = z.infer<typeof EditItineraryInputSchema>;
@@ -104,49 +116,35 @@ ${input.itinerary}
 User's Edit Request:
 "${input.editRequest}"
 
+${input.context ? "Earlier user constraints (current edit takes priority):\n" + input.context : ""}
 Instructions:
 1. Apply the requested edits accurately while keeping everything geographically real to the destination.
 2. Preserve 'morning', 'afternoon', 'evening', and 'theme' on every day object.
-3. Keep realistic INR costs ($1 = ₹88.7) and update 'budgetBreakdown' / 'totalCost' consistently if duration or budget changes.
+3. Keep realistic INR estimates without quoting a current exchange rate and update 'budgetBreakdown' / 'totalCost' consistently if duration or budget changes.
 4. Never invent unrelated businesses or landmarks from other cities.
 `;
 
       const { data: output } = await generateWithAiFallback({
         flowName: 'editItinerary',
-        bluesmindsCall: () =>
-          callBluesMindsJson({
+        intent: input.scopedDay ? 'singleDayEdit' : 'itineraryEdit',
+        bluesmindsCall: async () => {
+          const result = await callBluesMindsJson({
             prompt: promptText,
             temperature: 0.3,
             maxTokens: 3200,
             timeoutMs: 25000,
-          }),
-        geminiCall: async () => {
-          const res = await Promise.race([
-            ai.generate({
-              model: 'googleai/gemini-2.5-flash',
-              config: {
-                temperature: 0.3,
-                thinkingConfig: { thinkingBudget: 0 },
-              },
-              prompt: promptText,
-              output: { format: 'json' },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('AI itinerary edit timed out after 22s')), 22000)
-            ),
-          ]);
-          return res.output;
+          });
+          return { ...result, data: validateEdit(result.data) };
+        },
+        geminiCall: async (model, reportUsage) => {
+          const res = await generateGemini({ model, prompt: promptText, json: true });
+          reportUsage(res.usage);
+          return validateEdit(res.output);
         },
       });
 
-      const rawObj = (output as any)?.updatedItinerary ? output : { updatedItinerary: output };
-      const parsed = z.object({ updatedItinerary: ItinerarySchema }).safeParse(rawObj);
-      if (!parsed.success) {
-        throw new Error(`AI failed to produce valid updated itinerary: ${parsed.error.issues[0]?.message || 'schema mismatch'}`);
-      }
-
       metrics.trackAiGeneration('editTravelItinerary', Date.now() - startTime, true);
-      return parsed.data;
+      return output;
     } catch (error: any) {
       logger.error('AI Generation Error', { error: error.message, flow: 'editTravelItinerary' });
       metrics.trackAiGeneration('editTravelItinerary', Date.now() - startTime, false);

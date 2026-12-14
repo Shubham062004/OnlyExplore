@@ -5,7 +5,7 @@ import { Redis } from '@upstash/redis';
  * Prevents unbounded memory growth by evicting oldest entries when limit is reached.
  */
 class MemoryCache {
-  private cache = new Map<string, { value: any; expiresAt: number }>();
+  private cache = new Map<string, { value: unknown; expiresAt: number }>();
   private maxEntries: number;
 
   // Cache statistics
@@ -91,34 +91,34 @@ class CacheService {
   /**
    * Get a value from cache. Checks in-memory first (L0), then Redis (L1).
    */
-  async get<T>(key: string): Promise<T | null> {
+  async get<T>(key: string, options?: { shared?: boolean }): Promise<T | null> {
     // L0: Check in-memory first (fastest)
     const memResult = await this.memoryCache.get<T>(key);
-    if (memResult !== null) return memResult;
+    if (memResult !== null && (!options?.shared || !this.redis)) return memResult;
 
     // L1: Check Redis
     try {
       if (this.redis) {
-        const val = await this.redis.get<T>(key);
-        if (val === null) return null;
+        const [val, remaining] = await this.redis.pipeline().get(key).ttl(key).exec<[T | null, number]>();
+        if (val === null || remaining === 0 || remaining === -2) return null;
 
         let parsed: T;
         if (typeof val === 'string') {
           try {
             parsed = JSON.parse(val) as T;
           } catch {
-            parsed = val as any;
+            parsed = val as T;
           }
         } else {
           parsed = val;
         }
 
         // Promote to L0 cache with shorter TTL (5 minutes)
-        await this.memoryCache.set(key, parsed, { ex: 300 });
+        if (!options?.shared) await this.memoryCache.set(key, parsed, { ex: remaining > 0 ? Math.min(remaining, 300) : 300 });
         return parsed;
       }
-    } catch (err) {
-      console.warn(`[CacheService] Redis get failed for key "${key}":`, err);
+    } catch {
+      console.warn("[CacheService] Redis get failed");
     }
 
     return null;
@@ -127,9 +127,9 @@ class CacheService {
   /**
    * Set a value in both in-memory (L0) and Redis (L1) caches.
    */
-  async set(key: string, value: any, ttlSeconds: number): Promise<void> {
+  async set(key: string, value: any, ttlSeconds: number, options?: { shared?: boolean; strict?: boolean }): Promise<void> {
     // Always write to in-memory cache (shorter TTL)
-    const memTtl = Math.min(ttlSeconds, 600); // Max 10 min in memory
+    const memTtl = options?.shared ? ttlSeconds : Math.min(ttlSeconds, 600); // Max 10 min in memory
     await this.memoryCache.set(key, value, { ex: memTtl });
 
     // Write to Redis if available
@@ -139,23 +139,26 @@ class CacheService {
         await this.redis.set(key, valToSet, { ex: ttlSeconds });
         return;
       }
-    } catch (err) {
-      console.warn(`[CacheService] Redis set failed for key "${key}":`, err);
+    } catch {
+      if (options?.strict) throw new Error("Redis write unavailable");
+      console.warn("[CacheService] Redis set failed");
     }
   }
 
   /**
    * Delete from both caches.
    */
-  async del(key: string): Promise<void> {
+  async del(key: string, options?: { shared?: boolean }): Promise<void> {
     await this.memoryCache.del(key);
+    if (options?.shared) await this.memoryCache.del(key + ":access");
     try {
       if (this.redis) {
-        await this.redis.del(key);
+        await this.redis.del(key, ...(options?.shared ? [key + ":access"] : []));
         return;
       }
-    } catch (err) {
-      console.warn(`[CacheService] Redis del failed for key "${key}":`, err);
+    } catch {
+      if (options?.shared) throw new Error("Redis invalidation unavailable");
+      console.warn("[CacheService] Redis delete failed");
     }
   }
 
@@ -187,6 +190,28 @@ class CacheService {
   /**
    * Returns cache statistics for monitoring.
    */
+  async touch(key: string, expiresAt: number) {
+    const accessKey = key + ":access";
+    const lastAccessedAt = Date.now();
+    const ttl = Math.max(1, Math.ceil((expiresAt - lastAccessedAt) / 1000));
+    if (this.redis) {
+      try {
+        await this.redis.multi().hincrby(accessKey, "hitCount", 1).hset(accessKey, { lastAccessedAt }).expire(accessKey, ttl).exec();
+        return;
+      } catch {
+        console.warn("[CacheService] Redis access accounting failed");
+      }
+    }
+    const prior = await this.memoryCache.get<{ hitCount: number }>(accessKey);
+    await this.memoryCache.set(accessKey, { lastAccessedAt, hitCount: (prior?.hitCount ?? 0) + 1 }, { ex: ttl });
+  }
+
+  async getConnectionStatus() {
+    if (!this.redis) return "memory-only";
+    try { return await this.redis.ping() === "PONG" ? "online" : "unavailable"; }
+    catch { return "unavailable"; }
+  }
+
   getStats() {
     return {
       memory: this.memoryCache.getStats(),

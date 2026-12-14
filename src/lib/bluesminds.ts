@@ -1,4 +1,6 @@
+import { aiProvider } from "@/lib/geminiConfig";
 import { z } from "zod";
+import { routeModel } from "@/lib/modelRouter";
 import { logger } from "@/lib/logger";
 
 const BLUESMINDS_API_URL = "https://api.bluesminds.com/v1/chat/completions";
@@ -31,10 +33,12 @@ export interface BluesMindsChatResult {
   model: string;
   durationMs: number;
   usage?: Record<string, unknown>;
+  fallback?: boolean;
 }
 
 export function getBluesMindsApiKey(): string {
-  return process.env.NEW_API_KEY?.trim() || "";
+  if (aiProvider() === "gemini") return "";
+  return process.env.BLUESMINDS_API_KEY?.trim() || (aiProvider() === "bluesminds" ? process.env.NEW_API_KEY?.trim() : "") || "";
 }
 
 export function getPreferredBluesMindsModel(): string {
@@ -45,7 +49,7 @@ export function getPreferredBluesMindsModel(): string {
  * Returns true when NEW_API_KEY is configured and AI_PROVIDER is not explicitly pinned to "gemini".
  */
 export function isBluesMindsEnabled(): boolean {
-  if ((process.env.AI_PROVIDER || "").toLowerCase() === "gemini") {
+  if (aiProvider() === "gemini") {
     return false;
   }
   return Boolean(getBluesMindsApiKey());
@@ -93,7 +97,7 @@ export async function callBluesMindsChat(
 ): Promise<BluesMindsChatResult> {
   const apiKey = getBluesMindsApiKey();
   if (!apiKey) {
-    throw new Error("NEW_API_KEY is not configured.");
+    throw new Error("BLUESMINDS_API_KEY is not configured.");
   }
 
   const messages: BluesMindsChatMessage[] = options.messages?.length
@@ -163,6 +167,7 @@ export async function callBluesMindsChat(
     model: response.data?.model || usedModel,
     durationMs: Date.now() - start,
     usage: response.data?.usage,
+    fallback: shouldRetryFallback,
   };
 }
 
@@ -198,7 +203,7 @@ export async function callBluesMindsJson<T>(options: {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
-}): Promise<{ data: T; model: string; durationMs: number }> {
+}): Promise<{ data: T; model: string; durationMs: number; usage?: Record<string, unknown>; fallback?: boolean }> {
   const systemInstruction = [
     options.systemPrompt || "",
     "Keep reasoning minimal and brief. Respond immediately with strictly valid, compact JSON only (no markdown fences or commentary).",
@@ -226,6 +231,8 @@ export async function callBluesMindsJson<T>(options: {
       data: validated.data,
       model: completion.model,
       durationMs: completion.durationMs,
+      usage: completion.usage,
+      fallback: completion.fallback,
     };
   }
 
@@ -233,36 +240,11 @@ export async function callBluesMindsJson<T>(options: {
     data: rawParsed as T,
     model: completion.model,
     durationMs: completion.durationMs,
+      usage: completion.usage,
+      fallback: completion.fallback,
   };
 }
 
-/**
- * Routes an AI operation through BluesMinds when NEW_API_KEY is configured,
- * logging timing and falling back transparently to Gemini on timeout or error.
- */
-export async function generateWithAiFallback<T>(options: {
-  flowName: string;
-  bluesmindsCall: () => Promise<{ data: T; model?: string; durationMs?: number }>;
-  geminiCall: () => Promise<T>;
-}): Promise<{ data: T; provider: "bluesminds" | "gemini" }> {
-  if (isBluesMindsEnabled()) {
-    const start = Date.now();
-    try {
-      const result = await options.bluesmindsCall();
-      logger.info(`[AIProvider] ${options.flowName} completed via BluesMinds`, {
-        provider: "bluesminds",
-        model: result.model || getPreferredBluesMindsModel(),
-        durationMs: result.durationMs ?? Date.now() - start,
-      });
-      return { data: result.data, provider: "bluesminds" };
-    } catch (err: any) {
-      logger.warn(`[AIProvider] ${options.flowName} BluesMinds failed, falling back to Gemini`, {
-        error: err?.message || String(err),
-      });
-    }
-  }
-
-  const geminiData = await options.geminiCall();
-  return { data: geminiData, provider: "gemini" };
+export function generateWithAiFallback<T>(options: Omit<Parameters<typeof routeModel<T>>[0], "bluesMindsEnabled" | "bluesMindsModel">) {
+  return routeModel({ ...options, bluesMindsEnabled: isBluesMindsEnabled(), bluesMindsModel: getPreferredBluesMindsModel() });
 }
-

@@ -5,6 +5,7 @@ import User from "@/models/User";
 import { logger } from "@/lib/logger";
 import { applyRateLimit } from "@/lib/rateLimit";
 import { verifyCaptcha } from "@/lib/captcha";
+import { isAdminEmail } from "@/lib/adminIdentity";
 
 export async function POST(req: Request) {
   try {
@@ -16,6 +17,9 @@ export async function POST(req: Request) {
 
     const { name, emailOrPhone, password, captchaToken } = await req.json();
     const rawIdentifier = String(emailOrPhone || "").trim();
+    if (isAdminEmail(rawIdentifier)) {
+      return NextResponse.json({ error: "User already exists with that identifier." }, { status: 400 });
+    }
 
     if (!rawIdentifier || !password) {
       return NextResponse.json(
@@ -56,6 +60,7 @@ export async function POST(req: Request) {
     const newUserData: any = {
       name: String(name || "").trim() || "Explorer",
       password: hashedPassword,
+      role: "user",
     };
 
     if (isEmail) {

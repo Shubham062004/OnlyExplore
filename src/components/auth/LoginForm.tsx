@@ -83,8 +83,10 @@ export function LoginForm({
       } else {
         toast({ title: "Welcome Back!", description: "Logged in successfully to OnlyExplore." });
         // Force NextAuth session refresh synchronously
-        await getSession();
-        if (onSuccess) {
+        const session = await getSession();
+        if ((session?.user as { role?: string } | undefined)?.role === "admin" && (callbackUrl === "/" || callbackUrl === window.location.origin + "/")) {
+          window.location.assign("/admin");
+        } else if (onSuccess) {
           onSuccess();
         } else {
           router.push(callbackUrl);

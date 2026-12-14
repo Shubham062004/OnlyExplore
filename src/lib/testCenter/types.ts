@@ -42,6 +42,7 @@ export interface NormalizedTestResult<T = any> {
   data?: T;
   error?: TestErrorInfo | null;
   envStatus: EnvVariableStatus[];
+  quality?: { passed: boolean; checks: Array<{ label: string; passed: boolean }> };
   capabilities?: Record<string, 'supported' | 'unsupported' | 'conditional' | 'restricted'>;
 }
 

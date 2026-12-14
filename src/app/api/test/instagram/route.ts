@@ -1,7 +1,8 @@
+import { adminApi } from "@/lib/adminAccess";
 import { NextResponse } from 'next/server';
 import type { NormalizedTestResult } from '@/lib/testCenter/types';
 
-export async function GET() {
+async function handleGET() {
   const configured = Boolean(process.env.APIFY_API_TOKEN?.trim());
   const result: NormalizedTestResult = {
     success: configured,
@@ -30,3 +31,5 @@ export async function GET() {
   };
   return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
 }
+
+export const GET = adminApi(handleGET);

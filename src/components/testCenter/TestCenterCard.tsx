@@ -137,6 +137,7 @@ export const TestCenterCard: React.FC<TestCenterCardProps> = ({
             </div>
             <p className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100 font-mono line-clamp-2">
               {result.resultSummary}
+              {result.quality && <span className="mt-1 block font-medium">Quality checks {result.quality.passed ? "passed" : "failed"}</span>}
             </p>
           </div>
         )}

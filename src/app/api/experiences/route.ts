@@ -1,10 +1,10 @@
+import { generateGemini } from "@/lib/geminiApi";
 import { NextRequest, NextResponse } from "next/server";
 import { DestinationService } from "@/services/destination.service";
 import { cacheService } from "@/services/cache.service";
 import { applyRateLimit } from "@/lib/rateLimit";
 import { resolveDestinationIdentity } from "@/lib/destinationResolver";
 import { extractCleanDestinationName } from "@/lib/destinationRegistry";
-import { ai } from "@/ai/genkit";
 import { callBluesMindsChat, generateWithAiFallback } from "@/lib/bluesminds";
 
 /**
@@ -96,16 +96,16 @@ export async function GET(req: NextRequest) {
         const prompt = `Given a traveler visiting ${resolved.name} with Budget=${budget}, Duration=${duration}, Interests=${interests}, GroupSize=${groupSize}, recommend up to 2 highlights from: ${JSON.stringify(deduplicated.map((d) => d.name))}. Keep it to 2 concise sentences.`;
         const { data } = await generateWithAiFallback({
           flowName: "experiencesRecommendation",
+          intent: "destination",
           bluesmindsCall: async () => {
             const res = await callBluesMindsChat({ prompt, temperature: 0.4, maxTokens: 400, timeoutMs: 12000 });
-            return { data: res.text, model: res.model, durationMs: res.durationMs };
+            return { data: res.text, model: res.model, durationMs: res.durationMs, usage: res.usage, fallback: res.fallback };
           },
-          geminiCall: async () => {
-            const res = await ai.generate({
-              prompt,
-              config: { temperature: 0.4, thinkingConfig: { thinkingBudget: 0 } },
-            });
-            return res.text || "";
+          geminiCall: async (model, reportUsage) => {
+            const res = await generateGemini({ model, prompt: prompt });
+            reportUsage(res.usage);
+            if (!res.text?.trim()) throw new Error("Empty model response");
+            return res.text;
           },
         });
         aiRecommendation = data || null;

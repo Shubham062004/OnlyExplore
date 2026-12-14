@@ -29,9 +29,9 @@ function SignInContent() {
 
   const searchCallbackUrl = searchParams.get("callbackUrl");
   // Respect callbackUrl > stored pending action > fallback "/"
-  const callbackUrl = (searchCallbackUrl && searchCallbackUrl !== "/") 
-    ? searchCallbackUrl 
-    : (storedTarget || "/");
+  const requestedTarget = searchCallbackUrl && /^\/(?![\/\\])/.test(searchCallbackUrl) && !searchCallbackUrl.includes("\\") && !/\s/.test(searchCallbackUrl)
+    ? searchCallbackUrl : null;
+  const callbackUrl = requestedTarget && requestedTarget !== "/" ? requestedTarget : (storedTarget || "/");
 
   const error = searchParams.get("error");
   const tabParam = searchParams.get("tab");
@@ -39,7 +39,8 @@ function SignInContent() {
 
   useEffect(() => {
     if (status === "authenticated" && session) {
-      router.replace(callbackUrl);
+      const role = (session?.user as { role?: string } | undefined)?.role;
+      router.replace(role === "admin" && callbackUrl === "/" ? "/admin" : callbackUrl);
     }
   }, [status, session, callbackUrl, router]);
 

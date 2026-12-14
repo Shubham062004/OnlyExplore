@@ -26,6 +26,7 @@ import { TestCenterCard } from '@/components/testCenter/TestCenterCard';
 export default function ApiTestCenterDashboard() {
   const [results, setResults] = useState<Record<string, NormalizedTestResult>>({});
   const [runningTests, setRunningTests] = useState<Record<string, boolean>>({});
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchDuration, setBatchDuration] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -78,12 +79,14 @@ export default function ApiTestCenterDashboard() {
   }, []);
 
   // Run all safe tests in parallel via /api/test/all
-  const handleRunAllTests = useCallback(async () => {
+  const handleRunAllTests = useCallback(async (ids: string[] = []) => {
     setIsBatchRunning(true);
     const start = performance.now();
 
     try {
-      const res = await fetch('/api/test/all');
+      const query = new URLSearchParams(ids.map(id => ['id', id]));
+      const res = await fetch('/api/test/all?' + query);
+      if (!res.ok) throw new Error('Diagnostics are unavailable or rate-limited.');
       const data = await res.json();
       if (data.results) {
         setResults(data.results);
@@ -162,7 +165,7 @@ export default function ApiTestCenterDashboard() {
                 Back to Site
               </Link>
               <button
-                onClick={handleRunAllTests}
+                onClick={() => handleRunAllTests()}
                 disabled={isBatchRunning}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 active:bg-purple-800 disabled:opacity-50 rounded-xl shadow-sm transition-all focus:ring-2 focus:ring-purple-500/20"
               >
@@ -277,6 +280,15 @@ export default function ApiTestCenterDashboard() {
           ))}
         </div>
 
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" disabled={isBatchRunning || !selectedIds.length} onClick={() => handleRunAllTests(selectedIds)} className="rounded bg-violet-700 px-4 py-2 text-sm text-white disabled:opacity-50">Run selected tests</button>
+          {filteredServices.filter(service => service.isSafeForBatch).map(service => <label key={service.id} className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={selectedIds.includes(service.id)} onChange={event => {
+              const checked = event.target.checked;
+              setSelectedIds(ids => checked ? [...ids, service.id] : ids.filter(id => id !== service.id));
+            }} />{service.name}
+          </label>)}
+        </div>
         {filteredServices.length === 0 && (
           <div className="bg-white rounded-2xl p-12 text-center border border-slate-200 shadow-xs">
             <p className="text-sm text-slate-500 font-medium">

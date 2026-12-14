@@ -1,4 +1,6 @@
-'use server';
+"use server";
+
+import { generateGemini } from "@/lib/geminiApi";
 /**
  * @fileOverview Grounded Travel Itinerary Generation AI Agent
  */
@@ -7,7 +9,6 @@ import { ai } from '@/ai/genkit';
 import { z } from 'genkit';
 import { metrics } from '@/lib/metrics';
 import { logger } from '@/lib/logger';
-import { getWeatherForDestination } from '@/lib/weather';
 import { generateOfflineMapLink } from '@/lib/maps';
 import { extractCleanDestinationName } from '@/lib/destinationRegistry';
 import { resolveDestinationIdentity } from '@/lib/destinationResolver';
@@ -20,6 +21,7 @@ const GenerateTravelItineraryInputSchema = z.object({
   duration: z.string().describe('The duration of the trip (e.g., "5 days", "1 week").'),
   budget: z.string().describe('The budget for the trip (e.g., "$1000", "₹80000").'),
   interests: z.string().describe('Comma-separated interests (e.g., "history, food").'),
+  context: z.string().optional(),
   plan: z.string().optional().describe('User plan: free or pro'),
 });
 
@@ -178,7 +180,7 @@ function buildItineraryPrompt(params: {
   budget: string;
   interests: string;
   coordinatesInfo: string;
-  weatherInfo: string;
+  context?: string;
   seasonalAdvisory: string;
   verifiedPlacesInfo: string;
   offlineLink: string;
@@ -221,7 +223,7 @@ Grounded Location Facts:
 - Budget: ${params.budget}
 - Interests: ${params.interests}
 - Coordinates: ${params.coordinatesInfo}
-- Weather Telemetry: ${params.weatherInfo}
+- Earlier user constraints (the current request takes priority): ${params.context || "None"}. Use seasonal climate guidance only.
 - Seasonal & Access Advisory: ${params.seasonalAdvisory}
 - Verified Nearby Places (OpenTripMap/OSM/Wikipedia): ${params.verifiedPlacesInfo}
 - Offline Map Link: ${params.offlineLink}
@@ -252,24 +254,18 @@ const generateTravelItineraryFlow = ai.defineFlow(
       const resolved = await resolveDestinationIdentity(cleanDest).catch(() => null);
       const displayDest = resolved?.name || cleanDest;
 
-      let weatherInfo = '';
       let coordinatesInfo = resolved ? JSON.stringify(resolved.coordinates) : '';
       let verifiedPlacesInfo = '';
       const seasonalAdvisory = resolved?.seasonalAdvisory || '';
       let offlineLink = resolved ? generateOfflineMapLink(displayDest, resolved.coordinates) || '' : '';
 
-      sendChunk('Synchronizing live weather and verified places...');
-      const [weatherSettled, placesSettled, gallerySettled] = await Promise.allSettled([
-        getWeatherForDestination(displayDest, resolved?.coordinates),
+      sendChunk('Finding verified places...');
+      const [placesSettled, gallerySettled] = await Promise.allSettled([
         resolved ? PlacesService.fetchCategorizedPlaces(resolved) : Promise.resolve(null),
         resolved
           ? ImageService.fetchDestinationGallery(resolved)
           : Promise.resolve({ heroImage: '', gallery: [] as any[] }),
       ]);
-
-      if (weatherSettled.status === 'fulfilled' && weatherSettled.value) {
-        weatherInfo = JSON.stringify(weatherSettled.value);
-      }
 
       if (placesSettled.status === 'fulfilled' && placesSettled.value) {
         const cat = placesSettled.value;
@@ -293,7 +289,7 @@ const generateTravelItineraryFlow = ai.defineFlow(
         budget: input.budget,
         interests: input.interests,
         coordinatesInfo,
-        weatherInfo,
+        context: input.context,
         seasonalAdvisory,
         verifiedPlacesInfo,
         offlineLink,
@@ -301,28 +297,20 @@ const generateTravelItineraryFlow = ai.defineFlow(
 
       const { data: output } = await generateWithAiFallback({
         flowName: 'generateTravelItinerary',
-        bluesmindsCall: () =>
-          callBluesMindsJson<Record<string, any>>({
+        bluesmindsCall: async () => {
+          const result = await callBluesMindsJson<Record<string, any>>({
             prompt: itineraryPromptText,
             temperature: 0.4,
             maxTokens: 3200,
             timeoutMs: 28000,
-          }),
-        geminiCall: async () => {
-          const res = await Promise.race([
-            ai.generate({
-              model: 'googleai/gemini-2.5-flash',
-              config: {
-                temperature: 0.4,
-                thinkingConfig: { thinkingBudget: 0 },
-              },
-              prompt: itineraryPromptText,
-              output: { format: 'json' },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('AI itinerary generation timed out after 20s')), 20000)
-            ),
-          ]);
+          });
+          if (!Array.isArray(result.data?.days) || !result.data.days.length) throw new Error("Invalid itinerary output");
+          return result;
+        },
+        geminiCall: async (model, reportUsage) => {
+          const res = await generateGemini({ model, prompt: itineraryPromptText, json: true });
+          reportUsage(res.usage);
+          if (!res.output || typeof res.output !== "object" || !("days" in res.output) || !Array.isArray(res.output.days) || !res.output.days.length) throw new Error("Invalid itinerary output");
           return res.output as Record<string, any>;
         },
       });
